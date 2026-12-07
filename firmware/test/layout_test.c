@@ -119,6 +119,23 @@ int main(void)
     assert(l.tour_clock && l.tour_skip == 0);
     assert(PARSE("{\"tabs\":[],\"tour\":5}") && l.tour_on && l.tour_idle_ms == 300000);
 
+    // photos and the background: absent -> off, 30 s, none; the struct stays padding-free (layout_equal is a memcmp)
+    assert(sizeof(layout_t) == sizeof(int) + sizeof(layout_tab_t) * LAYOUT_MAX_TABS + 24);
+    assert(PARSE("{\"tabs\":[]}") && !l.tour_photos && l.tour_photo_ms == 30000 && l.bg == LAYOUT_BG_NONE);
+    assert(PARSE("{\"tabs\":[],\"tour\":{\"on\":true,\"idle_s\":300,\"clock_s\":60,\"tab_s\":20,\"clock\":true,\"skip\":[],"
+                 "\"photos\":true,\"photo_s\":45},\"bg\":\"dots\"}"));
+    assert(l.tour_photos && l.tour_photo_ms == 45000 && l.bg == LAYOUT_BG_DOTS && l.tour_tab_ms == 20000);
+    assert(PARSE("{\"tabs\":[],\"tour\":{\"photos\":false,\"photo_s\":1},\"bg\":\"grid\"}"));
+    assert(!l.tour_photos && l.tour_photo_ms == 5000 && l.bg == LAYOUT_BG_GRID);
+    assert(PARSE("{\"tabs\":[],\"tour\":{\"photos\":1,\"photo_s\":99999},\"bg\":\"lines\"}"));
+    assert(!l.tour_photos && l.tour_photo_ms == 600000 && l.bg == LAYOUT_BG_LINES);
+    assert(PARSE("{\"tabs\":[],\"tour\":{\"photo_s\":\"9\"},\"bg\":\"plaid\"}") && l.tour_photo_ms == 30000 && l.bg == LAYOUT_BG_NONE);
+    assert(PARSE("{\"tabs\":[],\"bg\":3}") && l.bg == LAYOUT_BG_NONE);
+    layout_t m;
+    assert(layout_parse("{\"tabs\":[],\"bg\":\"dots\"}", 24, &m) && PARSE("{\"tabs\":[],\"bg\":\"dots\"}") && layout_equal(&l, &m));
+    assert(PARSE("{\"tabs\":[],\"bg\":\"grid\"}") && !layout_equal(&l, &m));
+    assert(PARSE("{\"tabs\":[],\"tour\":{\"photos\":true},\"bg\":\"dots\"}") && !layout_equal(&l, &m));
+
     puts("layout_test: ok");
     return 0;
 }

@@ -130,8 +130,16 @@ in about 20 seconds. The settings are the `tour` block of `layout.json`, which y
 | `tab_s` | seconds on each tab | 5 to 600 | 20 |
 | `clock` | `false` leaves the clock out of the tour | `true` / `false` | `true` |
 | `skip` | names of tabs the tour passes over | existing tab names | none |
+| `photos` | `true` adds a Photos step after the clock ([Photos](photos.md)) | `true` / `false` | `false` |
+| `photo_s` | seconds each photo stays (the panel never changes photo more often than every 10 s) | 5 to 600 | 30 |
 
 **It needs firmware that reads the `tour` block (any built since late November 2026).** Update the server first, then the panel's firmware (see [Update the aggregator?](how-to.md#update-the-aggregator) and
 [Update the panel's firmware?](how-to.md#update-the-panels-firmware)). Older firmware ignores the block and keeps 5 minutes,
 60 s and 20 s. A tab name in `skip` that doesn't exist is a
 layout error, like any other.
+
+## A background texture?
+
+`"background": "dots"` at the top level of `layout.json`, next to `tour` and `tabs`, draws a faint pattern behind
+the cards on every tab: `none` (the default), `dots`, `grid` or `lines`. The editor's Tour & clock view has the
+same choice. Details and a picture: [Photos and the background](photos.md#background-texture).

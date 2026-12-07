@@ -25,11 +25,15 @@ typedef struct {
     int ntabs;
     layout_tab_t tabs[LAYOUT_MAX_TABS];
     // The idle tour ("tour" block; missing block or key -> true, 5 min, 60 s, 20 s, true, 0).
-    uint32_t tour_idle_ms, tour_clock_ms, tour_tab_ms;
+    // Photos ("photos", "photo_s" in the same block; missing -> false, 30 s): a Photos step after the clock.
+    uint32_t tour_idle_ms, tour_clock_ms, tour_tab_ms, tour_photo_ms;
     bool tour_on, tour_clock;
     uint8_t tour_skip; // bit k = tab k is skipped
-    uint8_t tour_pad;  // (always 0) keeps the struct padding-free for layout_equal
+    bool tour_photos;
+    uint8_t bg;        // the tabs' background texture ("bg": dots, grid, lines; missing or anything else: none)
+    uint8_t pad[3];    // (always 0) keeps the struct padding-free for layout_equal
 } layout_t;
+enum { LAYOUT_BG_NONE, LAYOUT_BG_DOTS, LAYOUT_BG_GRID, LAYOUT_BG_LINES };
 
 // False only if the document is not a JSON object with a tabs array. Extra tabs/cards are dropped; a card
 // whose "at" or "size" is not an array of two numbers is skipped (it cannot be placed).

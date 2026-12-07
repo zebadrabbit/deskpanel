@@ -198,7 +198,25 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 /* ---------- tour & clock ---------- */
 #settings { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 16px 48px; }
 #settings > div { max-width: 620px; margin: 0 auto; background: var(--card); border: 1px solid var(--edge); border-radius: 14px; padding: 22px 26px; }
+#settings > div + div { margin-top: 16px; }
 #settings h2 { font-size: 19px; }
+.uprow { display: flex; gap: 12px; align-items: center; }
+#uplog p { overflow-wrap: anywhere; }
+/* a thumbnail is of the panel-shaped picture, whose pixels are wider than tall: 240x144 shows right at 254x144 */
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; margin-top: 14px; }
+.thumbs figure { margin: 0; min-width: 0; }
+.thumbs img { display: block; width: 100%; aspect-ratio: 254 / 144; box-sizing: content-box; margin: -1px; background: #050810; border: 1px solid var(--edge); border-radius: 8px; }
+.thumbs figcaption { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; }
+.thumbs .b { padding: 3px 10px; font-size: 12.5px; }
+.bgpick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.bgpick button { display: grid; gap: 6px; justify-items: center; background: transparent; border: 1px solid var(--edge); border-radius: 8px; padding: 7px 7px 5px; font-size: 13px; color: var(--dim); min-width: 0; }
+.bgpick button:hover { border-color: var(--gold); }
+.bgpick button[aria-pressed=true] { border-color: var(--gold); color: var(--gold-hi); background: #d8b25e14; }
+.bgsw { display: block; width: 100%; height: 64px; border-radius: 5px; background-color: #0a0e17; }
+/* the panel's textures, roughly: a faint dot every 16 px, faint lines every 32 px, a faint diagonal hatch (the swatches and the preview) */
+.bgsw[data-bg=dots], #panel[data-bg=dots] { background-image: radial-gradient(circle, #252d3d 1px, transparent 1.6px); background-size: 16px 16px; }
+.bgsw[data-bg=grid], #panel[data-bg=grid] { background-image: linear-gradient(#1a2231 1px, transparent 1px), linear-gradient(90deg, #1a2231 1px, transparent 1px); background-size: 32px 32px; }
+.bgsw[data-bg=lines], #panel[data-bg=lines] { background-image: repeating-linear-gradient(135deg, #1a2231 0 1px, transparent 1px 8px); }
 #settings .lead { margin: 4px 0 14px; }
 #settings .n { display: grid; grid-template-columns: 1fr 90px 70px; gap: 10px; align-items: center; margin: 10px 0; }
 #settings .n label { margin: 0; font-size: 14px; color: var(--text); }

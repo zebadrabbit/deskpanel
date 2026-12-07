@@ -348,6 +348,7 @@ function renderPreview() {
       (refused?.id === c.id ? `<div class="flag">${esc(refused.msg)}</div>` : '') + '</div>';
   }
   $('grid').innerHTML = h + '<div id="target" hidden></div>';
+  $('panel').dataset.bg = S.background || 'none';   // the texture behind the cards, roughly
   styleBoxes($('grid'));
   $('tb').innerHTML = S.tabs.map((t, i) => `<button type="button" role="tab" id="tab-${i}" data-i="${i}" aria-selected="${i === cur}" tabindex="${i === cur ? 0 : -1}" title="Click to open. Drag to reorder. Double-click to rename.">${esc(t.name)}</button>`).join('');
   const now = new Date();
@@ -580,13 +581,13 @@ function setSlot(c, path, v) {
 // ---------- tour & clock ----------
 const tourNow = () => ({...src.tour, ...S.tour, skip: S.tour?.skip ?? []});
 function lapText() {
-  const o = tourNow(), stops = S.tabs.filter(t => !o.skip.includes(t.name)), lap = (o.clock ? o.clock_s : 0) + stops.length * o.tab_s;
-  return !o.on ? 'The tour is off. The panel stays on the tab you left it on.' : !stops.length && !o.clock ? 'Nothing to visit: tick a tab or the clock.' :
-    `After <b>${esc(o.idle_min)} min</b> alone: ` + [o.clock ? `clock <b>${esc(o.clock_s)} s</b>` : '', ...stops.map(t => `${esc(t.name)} <b>${esc(o.tab_s)} s</b>`)].filter(Boolean).join(' → ') +
+  const o = tourNow(), stops = S.tabs.filter(t => !o.skip.includes(t.name)), lap = (o.clock ? o.clock_s : 0) + (o.photos ? o.photo_s : 0) + stops.length * o.tab_s;
+  return !o.on ? 'The tour is off. The panel stays on the tab you left it on.' : !stops.length && !o.clock && !o.photos ? 'Nothing to visit: tick a tab, the clock or the photos.' :
+    `After <b>${esc(o.idle_min)} min</b> alone: ` + [o.clock ? `clock <b>${esc(o.clock_s)} s</b>` : '', o.photos ? `photos <b>${esc(o.photo_s)} s</b>` : '', ...stops.map(t => `${esc(t.name)} <b>${esc(o.tab_s)} s</b>`)].filter(Boolean).join(' → ') +
     `, then round again. One lap takes ${Math.floor(lap / 60)} min ${lap % 60} s.`;
 }
 function renderSettings() {
-  const o = tourNow(), skip = o.skip;
+  const o = tourNow(), skip = o.skip, bg = S.background || 'none';
   const n = (k, label, unit) => `<div class="n"><label for="t-${k}">${label}</label><input id="t-${k}" type="number" step="1" value="${esc(o[k])}" data-tour="${k}"><span class="dim">${unit}</span></div>`;
   $('settings').innerHTML = `<div><h2>Tour &amp; clock</h2>
     <p class="dim lead">Left alone, the panel tours its tabs and comes home to the clock, so nothing sits on screen all day.</p>
@@ -601,8 +602,117 @@ function renderSettings() {
     </fieldset>
     <div id="lap">${lapText()}</div>
     <p class="hint mt">${api.demo ? 'These are part of layout.json, so the download takes them along; a panel picks them up with the layout, no reflash.'
-      : 'These reach the panel with the layout, about 20 seconds after Save; no reflash.'} A panel with older firmware keeps its built-in timings.</p></div>`;
+      : 'These reach the panel with the layout, about 20 seconds after Save; no reflash.'} A panel with older firmware keeps its built-in timings.</p></div>
+    <div><h2>Photos</h2>
+    <p class="dim lead">Shown full screen with a clock while the panel is idle. Skip every tab and turn the clock off for a plain photo frame.</p>
+    <fieldset${o.on ? '' : ' disabled'}>
+    <label class="check"><input type="checkbox" id="t-photos" data-tour="photos"${o.photos ? ' checked' : ''}> Photos are part of the tour</label>
+    ${n('photo_s', `Each photo stays (${esc(src.tour.photo_s_min)} to ${esc(src.tour.photo_s_max)})`, 'seconds')}
+    </fieldset>
+    <div id="photolib"></div></div>
+    <div><h2>Background</h2>
+    <p class="dim lead">A faint texture behind the cards on every tab. It is part of the layout, like the tour.</p>
+    <div class="bgpick" role="group" aria-label="Background">${(src.backgrounds ?? []).map(b => `<button type="button" id="bg-${esc(b)}" data-pick="${esc(b)}" aria-pressed="${b === bg}"><i class="bgsw" data-bg="${esc(b)}"></i>${esc(b)}</button>`).join('')}</div></div>`;
+  renderPhotos();
 }
+
+// ---------- photos ----------
+// The pictures live on the server, not in the layout: an upload or a delete acts at once and Undo doesn't know it.
+// File names and the server's words are text from outside: always escaped.
+let lib = null;          // the server's list {dir_ok, max, photos}, or {error}; null until first asked
+let ups = [];            // the last upload's files: {name, st, bad}
+let uploading = false, libMsg = '';
+const thumbs = {};       // photo id -> data: URL
+const day = s => new Date(s * 1000).toLocaleDateString([], {year: 'numeric', month: 'short', day: 'numeric'});
+const upLines = () => ups.map(u => `<p class="${u.bad ? 'err' : 'hint'}">${esc(u.name)}: ${u.bad ? `<code>${esc(u.st)}</code>` : esc(u.st)}</p>`).join('');
+function renderPhotos() {
+  const el = $('photolib');
+  if (!el) return;
+  if (!lib) { el.innerHTML = '<p class="dim">Loading the photos…</p>'; return; }
+  if (lib.error) { el.innerHTML = `<p class="note badnote">Couldn't list the photos: <code>${esc(lib.error)}</code></p><button type="button" class="b" id="photoretry">Try again</button>`; return; }
+  const list = lib.photos, full = list.length >= lib.max;
+  el.innerHTML = '<h3>The pictures</h3>' + (lib.dir_ok
+    ? `<div class="uprow"><button type="button" class="b" id="photoadd"${uploading || full ? ' disabled' : ''}>Upload photos…</button><span id="photocount">${list.length} of ${esc(lib.max)}</span></div>
+      <p class="hint">JPEG or PNG, several at once. Uploads and deletes act on the server at once: they are not part of Save or Undo.</p>`
+    : `<p class="note">The server has no folder for photos, so it takes no uploads: <code>set PHOTOS_DIR</code>. Add <code>PHOTOS_DIR=/data/photos</code> (or a <code>NOTES_FILE</code>, and they go in <code>photos/</code> beside it) to the server's <code>.env</code> and recreate the container.</p><p id="photocount">${list.length} of ${esc(lib.max)}</p>`) +
+    `<div id="uplog" role="status">${upLines()}</div>` +
+    (libMsg ? `<p class="note badnote" id="libmsg" role="alert">Not deleted. The server says: <code>${esc(libMsg)}</code></p>` : '') +
+    (list.length ? `<div class="thumbs">${list.map(p => `<figure><img id="ph-${p.id}" alt="Photo added ${esc(day(p.added))}"${thumbs[p.id] ? ` src="${esc(thumbs[p.id])}"` : ''}>
+      <figcaption><span class="dim">${esc(day(p.added))}</span><button type="button" class="b danger" data-del="${p.id}">Delete</button></figcaption></figure>`).join('')}</div>`
+      : '<p class="dim">No photos yet. Until there is one, the panel leaves the photos out of the tour.</p>');
+}
+async function loadPhotos() {
+  try {
+    const d = await api.photos();
+    lib = {dir_ok: !!d.dir_ok, max: +d.max || 0, photos: (d.photos ?? []).filter(p => /^[0-9a-f]{12}$/.test(p.id))};   // ids go into element ids and paths
+  } catch (e) {
+    if (e.message === 'locked') return;
+    lib = {error: e.message};
+  }
+  renderPhotos();
+  for (const p of lib.photos ?? []) {
+    if (!thumbs[p.id]) api.photoThumb(p.id).then(u => {
+      if (!String(u).startsWith('data:image/')) return;
+      thumbs[p.id] = u;
+      if ($('ph-' + p.id)) $('ph-' + p.id).src = u;
+    }).catch(() => { /* the frame stays empty; Delete still works */ });
+  }
+}
+const MAX_UPLOAD = 25 * 1024 * 1024;   // the server's limit (photos.go's maxUpload): a bigger file isn't sent at all
+// uploadPhotos sends the files one after another (the server takes one at a time); a busy answer is tried again.
+async function uploadPhotos(files) {
+  if (uploading || !files.length) return;
+  [uploading, libMsg] = [true, ''];
+  ups = files.map(f => ({name: f.name, st: 'waiting'}));
+  renderPhotos();
+  const show = (u, st, bad) => { Object.assign(u, {st, bad}); if ($('uplog')) $('uplog').innerHTML = upLines(); };
+  for (const [i, f] of files.entries()) {
+    if (f.size > MAX_UPLOAD) { show(ups[i], 'over 25 MB', true); continue; }   // the server's own words for it
+    show(ups[i], 'uploading…');
+    let r;
+    try {
+      for (let tries = 0; ; tries++) {
+        r = await api.photoUpload(f);
+        if (r.ok || r.status !== 429 || tries >= 4) break;
+        await new Promise(done => setTimeout(done, 1000));
+      }
+    } catch (e) {
+      if (e.message === 'locked') break;
+      r = {ok: false, message: e.message};
+    }
+    if (r.ok) show(ups[i], r.added ? 'added' : 'already there');
+    else show(ups[i], r.message, true);
+  }
+  uploading = false;
+  await loadPhotos();
+}
+$('photofile').addEventListener('change', e => {
+  const files = [...e.target.files];
+  e.target.value = '';   // the same file can be picked again
+  uploadPhotos(files);
+});
+$('settings').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  if (b.id === 'photoadd') return $('photofile').click();
+  if (b.id === 'photoretry') { lib = null; renderPhotos(); return loadPhotos(); }
+  if (b.dataset.del) {
+    const id = b.dataset.del;
+    return ask("Delete this photo from the server? It goes at once, and Undo doesn't bring it back.", 'Delete', async () => {
+      libMsg = '';
+      try { await api.photoDelete(id); delete thumbs[id]; } catch (err) { if (err.message === 'locked') return; libMsg = err.message; }
+      loadPhotos();
+    });
+  }
+  if (b.dataset.pick) {   // the background is part of the layout: Save and Undo, like the tour
+    const v = b.dataset.pick;
+    if (v === (S.background || 'none')) return;
+    snap();
+    if (v === 'none') delete S.background; else S.background = v;
+    for (const x of $('settings').querySelectorAll('[data-pick]')) x.setAttribute('aria-pressed', x.dataset.pick === v);
+    renderTop();
+  }
+});
 
 // ---------- render everything ----------
 // refused is the last thing that went wrong with the file: kind net (no answer), error (the save failed in the page),
@@ -1099,7 +1209,7 @@ function tourEdit(e) {
     S.tour.skip = S.tabs.map(x => x.name).filter(x => skip.includes(x));
   } else return;
   $('lap').innerHTML = lapText();
-  $('settings').querySelector('fieldset').disabled = !tourNow().on;
+  for (const f of $('settings').querySelectorAll('fieldset')) f.disabled = !tourNow().on;
   renderTop();
 }
 $('settings').addEventListener('input', tourEdit);
@@ -1213,7 +1323,7 @@ $('lock').onclick = () => { api.lock(); showGate(); };
 
 // ---------- top bar ----------
 $('vScreens').onclick = () => { view = 'screens'; render(); };
-$('vSettings').onclick = () => { view = 'settings'; render(); };
+$('vSettings').onclick = () => { view = 'settings'; render(); loadPhotos(); };   // the list as it is now, each time the view opens
 const doUndo = () => { if (undo.length) { redo.push(JSON.stringify(S)); restore(undo.pop()); say('Undone.'); } };
 const doRedo = () => { if (redo.length) { undo.push(JSON.stringify(S)); restore(redo.pop()); say('Redone.'); } };
 $('undo').onclick = doUndo;

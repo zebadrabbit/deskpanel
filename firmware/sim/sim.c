@@ -10,7 +10,8 @@
 // and checks the tornado takeover without a radar card. --no-wifi is the flasher page's firmware before its
 // settings.txt: Wi-Fi off, no data, no layout; it checks for the set-up note. --lights serves lights-demo.json with a
 // fake Home Assistant behind the light and profile cards, and checks their taps, sheets and roll-back.
-//   deskpanel-sim [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights] <panel.json> <layouts dir> <outdir> [<weather dir>]
+// --photos walks the background textures and the tour's Photos step, fed by `deskpanel demo-photo`.
+//   deskpanel-sim [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos] <panel.json> <layouts dir> <outdir> [<weather dir>]
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +24,7 @@
 #include "lvgl.h"
 #include "net.h"
 #include "page.h"
+#include "photo_view.h"
 #include "startup.h"
 #include "takeover.h"
 #include "ui.h"
@@ -463,6 +465,79 @@ bool net_alert_take(int *n, int *status, char *buf, size_t cap) // answered at o
     *n = alert_n;
     *status = len ? 200 : 404;
     alert_n = -1;
+    return true;
+}
+
+// --- photos: the aggregator's demo pictures (`deskpanel demo-photo`, build/sim/pics/photo-<n>.raw), one after the
+// other, each arriving 800 ms after it was asked for. photo_count 0 is the aggregator with no photos (404). ---
+static uint16_t photo_px[800 * 480];
+static uint32_t photo_seq;
+static int photo_count = 3, photo_n = -1, photo_stat, photo_wants, photo_probes;
+static int photo_known = -1; // what the last answer's X-Photos said; -1 none yet
+static bool photo_enabled, photo_refuse, photo_have, photo_pending;
+static uint32_t photo_due, photo_ready_at;
+
+// The buffer is granted 700 ms after the layout asks (the net task was busy with it): the UI must follow that.
+bool net_photo_ready(void) { return photo_enabled && now_ms >= photo_ready_at; }
+
+bool net_photo_enable(bool on)
+{
+    if (on && !photo_refuse && !photo_enabled) {
+        photo_ready_at = now_ms + 700;
+    }
+    photo_enabled = on && !photo_refuse;
+    if (!photo_enabled) {
+        photo_have = photo_pending = false;
+        photo_known = -1;
+    }
+    return net_photo_ready();
+}
+
+int net_photo_count(void) { return photo_known; }
+
+void net_photo_probe(void) // answered at once, headers only
+{
+    photo_probes++;
+    photo_known = photo_count;
+}
+
+void net_photo_want(void)
+{
+    if (!photo_enabled || photo_pending) {
+        return;
+    }
+    photo_have = false; // the buffer is the download's from here on
+    photo_pending = true;
+    photo_due = now_ms + 800;
+    photo_wants++;
+}
+
+int net_photo_status(void) { return photo_stat; }
+
+bool net_photo_take(const uint16_t **px, char id[13], uint32_t *seen)
+{
+    if (photo_pending && now_ms >= photo_due) {
+        photo_pending = false;
+        photo_stat = photo_count ? 200 : 404;
+        photo_known = photo_count;
+        if (photo_count) {
+            char name[24];
+            photo_n = (photo_n + 1) % photo_count;
+            snprintf(name, sizeof name, "photo-%d.raw", photo_n);
+            if (slurp_in("build/sim/pics", name, photo_px, sizeof photo_px) != sizeof photo_px) {
+                fprintf(stderr, "sim: can't read build/sim/pics/%s\n", name);
+                exit(1);
+            }
+            photo_have = true;
+            photo_seq++;
+        }
+    }
+    if (!photo_enabled || !photo_have || *seen == photo_seq) {
+        return false;
+    }
+    *px = photo_px;
+    snprintf(id, 13, "%012d", photo_n);
+    *seen = photo_seq;
     return true;
 }
 
@@ -1566,7 +1641,7 @@ static bool shows_doc(lv_obj_t *view)
 // the longest text the contract allows, and stale. The sim's zone is CST: its clock is set to read Greenwich's time.
 static int astro(void)
 {
-    lv_obj_t *view = lv_obj_get_child(lv_screen_active(), -1), *o[96];
+    lv_obj_t *view = lv_obj_get_child(lv_screen_active(), -2), *o[96];
     if (!lv_obj_is_hidden(view) || astro_view_is_open()) {
         return fail("the clock isn't the screen's last child, hidden until opened");
     }
@@ -1729,7 +1804,7 @@ static int astro(void)
 static bool covered(bool hidden)
 {
     lv_obj_t *scr = lv_screen_active();
-    for (uint32_t i = 0; i + 1 < lv_obj_get_child_count(scr); i++) { // the clock is the last child
+    for (uint32_t i = 0; i + 2 < lv_obj_get_child_count(scr); i++) { // the last two children: the clock, the photo view
         if (lv_obj_is_hidden(lv_obj_get_child(scr, (int32_t)i)) != hidden) {
             return false;
         }
@@ -1849,7 +1924,7 @@ static void new_warning(const char *key) // a tornado warning not seen before: t
 // The layout is Homelab, Planka, Weather; the escalated warning's notice is up.
 static int tour(void)
 {
-    lv_obj_t *tv = find_class(lv_screen_active(), &lv_tabview_class), *view = lv_obj_get_child(lv_screen_active(), -1);
+    lv_obj_t *tv = find_class(lv_screen_active(), &lv_tabview_class), *view = lv_obj_get_child(lv_screen_active(), -2);
     lv_obj_t *content = lv_tabview_get_content(tv), *nas;
     lv_area_t a;
     tap("OK");
@@ -2566,6 +2641,359 @@ static int lights(void)
     return 0;
 }
 
+// The idle tour starts 5 min after the last touch, on whatever its first step is.
+static bool tour_begins(void)
+{
+    jump(IDLE_MS - 1000 - lv_display_get_inactive_time(NULL));
+    if (touring()) {
+        return false;
+    }
+    for (int t = 0; t < 1500 && !touring(); t += 5) {
+        run(5);
+    }
+    step_at = now_ms;
+    return touring();
+}
+
+// Milliseconds to redraw `o` whole (the PC's, averaged: only good for comparing one background with another).
+static double redraw_ms(lv_obj_t *o)
+{
+    clock_t t = clock();
+    for (int i = 0; i < 200; i++) {
+        lv_obj_invalidate(o);
+        lv_refr_now(NULL);
+    }
+    return (double)(clock() - t) * 1000 / CLOCKS_PER_SEC / 200;
+}
+
+// --photos: the background textures on the Homelab tab, then the tour's Photos step: after the clock, as the only
+// step (the plain photo frame), with no photos on the aggregator, with the buffer refused, and switched off.
+static int photos(void)
+{
+    lv_obj_t *scr = lv_screen_active(), *tv = find_class(scr, &lv_tabview_class);
+    lv_obj_t *view = lv_obj_get_child(scr, -1), *img = lv_obj_get_child(view, 0), *box = lv_obj_get_child(view, 1);
+    static uint32_t plain[W * H];
+    tap("OK"); // the newest note's pop-up
+    run(300);
+    lv_refr_now(NULL);
+    memcpy(plain, fb, sizeof fb);
+    fprintf(stderr, "sim: redraw, background none: the tab %.3f ms, one card %.3f ms, a label in it %.3f ms\n",
+            redraw_ms(shown_tab(tv)), redraw_ms(lv_obj_get_child(shown_tab(tv), 0)),
+            redraw_ms(find_class(lv_obj_get_child(shown_tab(tv), 0), &lv_label_class)));
+    static const char *const bg[] = {"dots", "grid", "lines"};
+    for (int k = 0; k < 3; k++) {
+        lay_doc.bg = (uint8_t)(LAYOUT_BG_DOTS + k);
+        lay_seq++;
+        run(1200);
+        char name[32];
+        snprintf(name, sizeof name, "background-%s", bg[k]);
+        shot(name);
+        lv_obj_t *tab = shown_tab(tv);
+        int changed = 0, in_card = 0, outside = 0, loud = 0;
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                uint32_t p = fb[y * W + x], q = plain[y * W + x];
+                if ((p & 0xffffff) == (q & 0xffffff)) {
+                    continue;
+                }
+                changed++;
+                outside += y < 48 || y >= 416; // the status bar, the tab bar
+                for (int s = 0; s < 24; s += 8) { // one step lighter, no more
+                    loud += abs((int)(p >> s & 0xff) - (int)(q >> s & 0xff)) > 34;
+                }
+                for (uint32_t i = 0; i < lv_obj_get_child_count(tab); i++) { // (10 px in: a tile's corners are round)
+                    lv_area_t a;
+                    lv_obj_get_coords(lv_obj_get_child(tab, (int32_t)i), &a);
+                    in_card += x >= a.x1 + 10 && x <= a.x2 - 10 && y >= a.y1 + 10 && y <= a.y2 - 10;
+                }
+            }
+        }
+        lv_obj_t *planka = lv_obj_get_child(lv_tabview_get_content(tv), 1); // a full-tab card: it covers the texture
+        if (!lv_obj_get_style_bg_image_src(tab, 0) || changed < 500 || in_card || outside || loud ||
+            lv_obj_get_style_bg_image_src(planka, 0)) {
+            fprintf(stderr, "sim: background %s: %d pixels changed, %d inside cards, %d outside the tab, %d too bright\n", bg[k],
+                    changed, in_card, outside, loud);
+            return fail("a background texture isn't a faint pattern between the cards only");
+        }
+        fprintf(stderr, "sim: redraw, background %s: the tab %.3f ms, one card %.3f ms, a label in it %.3f ms\n", bg[k],
+                redraw_ms(tab), redraw_ms(lv_obj_get_child(tab, 0)),
+                redraw_ms(find_class(lv_obj_get_child(tab, 0), &lv_label_class)));
+    }
+    lay_doc.bg = LAYOUT_BG_NONE;
+    lay_seq++;
+    run(1200);
+    lv_refr_now(NULL);
+    if (memcmp(plain, fb, sizeof fb) || lv_obj_get_style_bg_image_src(shown_tab(tv), 0)) {
+        return fail("background none isn't pixel-identical to a layout that never had one");
+    }
+
+    lay_doc.tour_photos = true; // clock, photo, Homelab, Planka, Weather
+    lay_seq++;
+    run(1200);
+    if (!photo_enabled) {
+        return fail("a layout with photos on didn't ask for the photo buffer");
+    }
+    run(2500);
+    if (photo_wants != 1 || !photo_view_has()) {
+        return fail("with photos on, no photo was fetched ahead of the tour");
+    }
+    char first[13];
+    snprintf(first, sizeof first, "%s", photo_view_id());
+    for (int visit = 0; visit < 2; visit++) { // the second visit shows another photo
+        if (!tour_starts()) {
+            return fail("photos on: the tour doesn't start on the clock");
+        }
+        jump(step_at + 60000 - 1000 - now_ms);
+        if (photo_view_is_open() || !astro_view_is_open()) {
+            return fail("the Photos step came before the clock's 60 s were up");
+        }
+        for (int t = 0; t < 2000 && !photo_view_is_open(); t += 5) {
+            run(5);
+        }
+        step_at = now_ms;
+        run(300); // mid-fade: the clock is still up underneath
+        if (!photo_view_is_open() || !touring() || !astro_view_is_open() || lv_obj_get_style_image_opa(img, 0) == LV_OPA_COVER) {
+            return fail("no Photos step fading in over the clock");
+        }
+        run(700);
+        if (!visit) {
+            shot("photo");
+        }
+        lv_refr_now(NULL);
+        int same = 0;
+        for (int i = 0; i < W * H; i++) {
+            same += (fb[i] & 0xffffff) == (plain[i] & 0xffffff);
+        }
+        if (astro_view_is_open() || !lv_obj_is_hidden(tv) || lv_obj_is_hidden(img) || lv_obj_is_hidden(box) ||
+            lv_obj_get_style_image_opa(img, 0) != LV_OPA_COVER || same > W * H / 20 || !find(box, "2:", true) ||
+            (visit ? !strcmp(first, photo_view_id()) : strcmp(first, photo_view_id()))) {
+            return fail(visit ? "the second visit to the Photos step doesn't show another photo"
+                              : "the Photos step doesn't show the photo full screen with its clock, the clock and tabs closed under it");
+        }
+        if (!visit) { // a touch closes it and presses nothing; the photo is dropped and another asked for
+            press(400, 240);
+            if (photo_view_is_open() || touring() || ui_sheet_is_open() || lv_tabview_get_tab_active(tv) != 0 ||
+                lv_obj_is_hidden(tv) || !lv_obj_is_hidden(view)) {
+                return fail("a touch on the photo didn't just close it");
+            }
+            run(1500);
+            if (photo_wants != 2 || !photo_view_has() || !strcmp(first, photo_view_id())) {
+                return fail("closing the photo didn't fetch another one");
+            }
+        }
+    }
+    jump(step_at + 30000 - 1000 - now_ms); // photo_s: then Homelab, the first tab
+    if (!photo_view_is_open()) {
+        return fail("the Photos step ended before its 30 s were up");
+    }
+    run(2500);
+    if (photo_view_is_open() || !touring() || lv_obj_is_hidden(tv) || !lv_obj_is_hidden(view) || lv_tabview_get_tab_active(tv) != 0) {
+        return fail("the tour didn't go from the photo to the first tab");
+    }
+    press(400, 240);
+
+    lay_doc.tour_clock = false; // the plain photo frame: the photo is the only step
+    lay_doc.tour_skip = 0x3f;
+    lay_seq++;
+    run(2700);
+    if (!tour_begins() || !photo_view_is_open()) {
+        return fail("the photo frame (clock off, every tab skipped) doesn't start on a photo");
+    }
+    run(1000);
+    shot("photo-frame");
+    char held[13];
+    snprintf(held, sizeof held, "%s", photo_view_id());
+    photo_n = 0; // (so the three shots are the three demo pictures: the first, this third one, then the second)
+    while (!lv_obj_is_hidden(img) && now_ms < step_at + 33000) { // 30 s, then it fades to dark
+        run(5);
+    }
+    if (!lv_obj_is_hidden(img) || now_ms < step_at + 30500 || now_ms > step_at + 32000 || !photo_view_is_open() ||
+        lv_obj_is_hidden(box) || !touring()) {
+        fprintf(stderr, "sim: the photo went dark %d ms into the step\n", (int)(now_ms - step_at));
+        return fail("the photo frame didn't fade its photo to dark after 30 s, clock still up");
+    }
+    for (int t = 0; t < 3000 && lv_obj_is_hidden(img); t += 5) {
+        run(5);
+    }
+    run(300);
+    if (lv_obj_is_hidden(img) || lv_obj_get_style_image_opa(img, 0) == LV_OPA_COVER) {
+        return fail("the next photo didn't fade in from dark");
+    }
+    run(700);
+    if (!strcmp(held, photo_view_id()) || lv_obj_get_style_image_opa(img, 0) != LV_OPA_COVER) {
+        return fail("the photo frame's next photo isn't another one, fully shown");
+    }
+    shot("photo-next");
+
+    photo_count = 0; // the aggregator has no photos: 404
+    run(10000);      // (a photo fetched within the last 10 s would be kept)
+    press(400, 240);
+    run(2000);
+    if (photo_view_has() || net_photo_status() != 404) {
+        return fail("a photo is still held with none on the aggregator");
+    }
+    if (!tour_begins() || !photo_view_is_open()) {
+        return fail("the photo frame doesn't start without a photo");
+    }
+    run(1000);
+    shot("photo-none");
+    lv_refr_now(NULL);
+    int dark = 0, wants = photo_wants;
+    for (int i = 0; i < W * H; i++) {
+        dark += (fb[i] & 0xffffff) == COL_BG;
+    }
+    if (!lv_obj_is_hidden(img) || lv_obj_is_hidden(box) || !find(box, "2:", true) || dark < W * H * 8 / 10) {
+        return fail("without a photo the frame isn't its clock on the dark background");
+    }
+    run(65000);
+    if (photo_wants < wants + 2 || photo_wants > wants + 3 || !photo_view_is_open() || !touring()) {
+        fprintf(stderr, "sim: %d asks in 65 s\n", photo_wants - wants);
+        return fail("without a photo the frame doesn't keep asking every 30 s");
+    }
+    press(400, 240);
+
+    lay_doc.tour_clock = true; // another step and no photo: the Photos step is skipped
+    lay_seq++;
+    run(1200);
+    if (!tour_starts()) {
+        return fail("clock and photos, no photo: the tour doesn't start on the clock");
+    }
+    jump(62000);
+    if (photo_view_is_open() || !astro_view_is_open() || !touring()) {
+        return fail("the Photos step wasn't skipped with no photo and another step to show");
+    }
+    press(400, 240);
+
+    photo_refuse = true; // no room for the buffer: photos stay off, so this layout has nothing to tour
+    lay_doc.tour_clock = false;
+    lay_seq++;
+    run(1200);
+    jump(IDLE_MS + 2000);
+    if (touring() || photo_view_is_open() || photo_enabled) {
+        return fail("a refused photo buffer still gave a Photos step");
+    }
+    photo_refuse = false;
+    lay_doc.tour_photos = false; // off in the layout: the buffer goes
+    lay_seq++;
+    run(1200);
+    if (photo_enabled) {
+        return fail("photos off in the layout kept the photo buffer");
+    }
+
+    // How many photos the aggregator has (its X-Photos). Two: the frame alternates.
+    photo_count = 2;
+    photo_n = -1;
+    lay_doc.tour_photos = true;
+    lay_seq++;
+    run(3500);
+    if (!tour_begins() || !photo_view_is_open() || !photo_view_has()) {
+        return fail("the photo frame doesn't start with two photos");
+    }
+    char ids[3][13];
+    snprintf(ids[0], 13, "%s", photo_view_id());
+    for (int k = 1; k < 3; k++) {
+        uint32_t t0 = now_ms;
+        while (!lv_obj_is_hidden(img) && now_ms < t0 + 33000) {
+            run(5);
+        }
+        bool dark = lv_obj_is_hidden(img);
+        for (int t = 0; t < 3000 && lv_obj_is_hidden(img); t += 5) {
+            run(5);
+        }
+        run(1000);
+        snprintf(ids[k], 13, "%s", photo_view_id());
+        if (!dark || !strcmp(ids[k], ids[k - 1])) {
+            return fail("with two photos the frame doesn't alternate");
+        }
+    }
+    if (strcmp(ids[0], ids[2])) {
+        return fail("with two photos the third showing isn't the first photo again");
+    }
+    // One: after the fetch that says so, the picture stays up. No dark frame, no fetch, over three cycles; a count
+    // request alone after 10 min; and once that says two, the frame changes again.
+    photo_count = 1;
+    for (int t = 0; t < 36000 && photo_known != 1; t += 5) {
+        run(5);
+    }
+    run(3000);
+    if (photo_known != 1 || !photo_view_has() || lv_obj_is_hidden(img)) {
+        return fail("the frame didn't come back with the aggregator's only photo");
+    }
+    wants = photo_wants;
+    int probes = photo_probes;
+    for (int t = 0; t < 95000; t += 5) {
+        run(5);
+        if (lv_obj_is_hidden(img) || lv_obj_get_style_image_opa(img, 0) != LV_OPA_COVER) {
+            return fail("with one photo the frame went dark");
+        }
+    }
+    if (photo_wants != wants || photo_probes != probes || !touring()) {
+        return fail("with one photo the frame fetched it again");
+    }
+    jump(600000);
+    run(1000);
+    if (photo_probes != probes + 1 || photo_wants != wants || lv_obj_is_hidden(img)) {
+        return fail("with one photo the frame didn't ask for the count alone after 10 min");
+    }
+    photo_count = 2; // a second upload
+    jump(600000);
+    for (int t = 0; t < 36000 && photo_wants == wants; t += 5) {
+        run(5);
+    }
+    run(3000);
+    if (photo_probes != probes + 2 || photo_wants != wants + 1 || lv_obj_is_hidden(img) || !photo_view_has()) {
+        return fail("a second photo on the aggregator wasn't noticed");
+    }
+    press(400, 240);
+
+    // photo_s 5 (the layout's least): a photo still stays 10 s.
+    lay_doc.tour_photo_ms = 5000;
+    lay_seq++;
+    run(12000);
+    if (!tour_begins() || !photo_view_is_open() || lv_obj_is_hidden(img)) {
+        return fail("the photo frame doesn't start with photo_s 5");
+    }
+    while (!lv_obj_is_hidden(img) && now_ms < step_at + 15000) {
+        run(5);
+    }
+    if (now_ms < step_at + 10500 || now_ms > step_at + 12000) {
+        fprintf(stderr, "sim: photo_s 5: the photo went after %d ms\n", (int)(now_ms - step_at));
+        return fail("with photo_s 5 the photo didn't stay 10 s");
+    }
+    press(400, 240);
+
+    // Clock and photo, one photo: when the step ends the photo is kept, not fetched again.
+    photo_count = 1;
+    lay_doc.tour_photo_ms = 30000;
+    lay_doc.tour_clock = true;
+    lay_seq++;
+    run(3000);
+    if (!tour_starts()) {
+        return fail("clock and photos: the tour doesn't start on the clock");
+    }
+    jump(61000); // the photo, believed one of two
+    run(1500);
+    jump(30000); // back to the clock: that photo is dropped and another fetched, and the answer says there is one
+    run(4000);
+    if (photo_known != 1 || !photo_view_has() || !astro_view_is_open() || photo_view_is_open()) {
+        return fail("clock and one photo: the photo isn't back after the round that learnt there is one");
+    }
+    wants = photo_wants;
+    snprintf(ids[0], 13, "%s", photo_view_id());
+    jump(61000);
+    run(1500);
+    if (!photo_view_is_open() || lv_obj_is_hidden(img)) {
+        return fail("clock and one photo: no Photos step");
+    }
+    jump(30000);
+    run(1500);
+    if (photo_view_is_open() || !astro_view_is_open() || !photo_view_has() || photo_wants != wants ||
+        strcmp(ids[0], photo_view_id())) {
+        return fail("the only photo was dropped or fetched again when its step ended");
+    }
+    return 0;
+}
+
 // --startup: the startup screen from power-on to the first tab, a shot per state.
 static int startup_walk(void)
 {
@@ -2614,13 +3042,13 @@ int main(int argc, char **argv)
     const char *mode = argc > 1 && !strncmp(argv[1], "--", 2) ? argv[1] : "";
     bool walk_layouts = !strcmp(mode, "--layouts"), rebuilt = !strcmp(mode, "--rebuilt"),
          noradar = !strcmp(mode, "--no-radar"), nowifi = !strcmp(mode, "--no-wifi"), startup = !strcmp(mode, "--startup"),
-         lamps_walk = !strcmp(mode, "--lights");
+         lamps_walk = !strcmp(mode, "--lights"), photos_walk = !strcmp(mode, "--photos");
     argc -= mode[0] != 0;
     argv += mode[0] != 0;
     clock_back = rebuilt;
     startup_off = !startup && !nowifi; // the other walk-throughs start where the startup screen has gone
-    if ((argc != 4 && argc != 5) || (mode[0] && !walk_layouts && !rebuilt && !noradar && !nowifi && !startup && !lamps_walk)) {
-        fprintf(stderr, "usage: %s [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights] <panel.json> <layouts dir> <outdir> [<weather dir>]\n",
+    if ((argc != 4 && argc != 5) || (mode[0] && !walk_layouts && !rebuilt && !noradar && !nowifi && !startup && !lamps_walk && !photos_walk)) {
+        fprintf(stderr, "usage: %s [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos] <panel.json> <layouts dir> <outdir> [<weather dir>]\n",
                 argv[0]);
         return 2;
     }
@@ -2683,6 +3111,9 @@ int main(int argc, char **argv)
     }
     if (lamps_walk) {
         return lights();
+    }
+    if (photos_walk) {
+        return photos();
     }
     if (nowifi) {
         shot("first-boot");

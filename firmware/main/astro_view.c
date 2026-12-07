@@ -494,7 +494,8 @@ static void hide(lv_anim_t *a)
     set_opa(view, LV_OPA_COVER);
 }
 
-// Once the view is fully open, hide the screen's other children (the status bar, the tabs): LVGL doesn't skip an
+// Once the view is fully open, hide the screen's children under it (the status bar, the tabs; not the photo view or
+// the startup screen, which lie over it): LVGL doesn't skip an
 // object another covers, so their own updates (the radar loop, the board's paging, the RSSI) would keep
 // repainting the clock. uncover() shows exactly those again.
 static void cover(lv_anim_t *a)
@@ -506,9 +507,9 @@ static void cover(lv_anim_t *a)
         net_log_heap("heap after first clock open");
     }
     lv_obj_t *scr = lv_obj_get_parent(view);
-    for (uint32_t i = 0; i < lv_obj_get_child_count(scr) && ncovered < 8; i++) {
-        lv_obj_t *c = lv_obj_get_child(scr, (int32_t)i);
-        if (c != view && !lv_obj_is_hidden(c)) {
+    for (int32_t i = 0; i < lv_obj_get_index(view) && ncovered < 8; i++) {
+        lv_obj_t *c = lv_obj_get_child(scr, i);
+        if (!lv_obj_is_hidden(c)) {
             lv_obj_set_hidden(c, true);
             covered[ncovered++] = c;
         }
@@ -549,6 +550,7 @@ void astro_view_close(bool animate)
 }
 
 bool astro_view_is_open(void) { return opened; }
+const lv_font_t *astro_view_font72(void) { return f72; }
 
 // A tap closes it, and only that: the view takes the whole touch. (During the idle tour ui.c's catcher, over the
 // view, takes the tap instead.)

@@ -95,7 +95,7 @@ export function newId(layout, base, max) {
 
 // Key orders of layout.json, as the server writes it (Go struct order); unknown keys follow, kept.
 const CARD_KEYS = ['id', 'type', 'at', 'size', 'src', 'title', 'tap', 'value', 'unit', 'warn', 'bad', 'min', 'max', 'below', 'slots'];
-const TOUR_KEYS = ['on', 'idle_min', 'clock_s', 'tab_s', 'clock', 'skip'];
+const TOUR_KEYS = ['on', 'idle_min', 'clock_s', 'tab_s', 'clock', 'skip', 'photos', 'photo_s'];
 const empty = v => v === undefined || v === null || v === '' || v === false;
 
 function ordered(o, keys, drop) {
@@ -120,6 +120,7 @@ export function toSource(layout, sources) {
     const tour = ordered(layout.tour, TOUR_KEYS, (k, v) => v == null || k === 'skip' && !v.length);
     if (Object.keys(tour).length) out.tour = tour;
   }
+  if (layout.background && layout.background !== 'none') out.background = layout.background;   // none is the server's default: left out
   out.tabs = (layout.tabs ?? []).map(t => ({name: t.name, cards: (t.cards ?? []).map(c => {
     const o = ordered({...c, slots: slotsOut(c.slots, sources.slots.default)}, CARD_KEYS, (k, v) => empty(v));
     if (o.tap === (sources.types[c.type]?.default_tap ?? 'none')) delete o.tap;
@@ -135,6 +136,7 @@ const oneLine = v => JSON.stringify(v).replace(/("(?:[^"\\]|\\.)*")|([:,])/g, (m
 export function fileText(src) {
   let s = '{\n';
   if (src.tour) s += '  "tour": ' + oneLine(src.tour) + ',\n';
+  if (src.background) s += '  "background": ' + oneLine(src.background) + ',\n';
   s += '  "tabs": [\n' + src.tabs.map(t => '    {\n      "name": ' + oneLine(t.name) + ',\n      "cards": [\n' +
     t.cards.map(c => '        ' + oneLine(c)).join(',\n') + (t.cards.length ? '\n' : '') + '      ]\n    }').join(',\n') + '\n  ]\n}\n';
   return s;

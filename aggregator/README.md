@@ -10,8 +10,9 @@ One Go binary, two modes:
 | `deskpanel demo-weather <dir>` | anywhere | writes the demo Weather tab into `<dir>`: `weather.json` (no warning), `warning.json` (a Tornado Warning over home), `frame-<t>.z` radar frames and `alert-<n>.json` / `warning-alert-<n>.json` texts. The simulator renders them |
 | `deskpanel demo-layout <dir>` | anywhere | writes the simulator's demo layouts into `<dir>` as `<name>.json` (`default`, `gpu1`, `gpu4`, `gpu0`, `custom`, `noradar`, `radar-moved`, `sizes`, `longnames`, ...), in the served form. To add one, add an entry to `demoLayouts()` in `layout.go` |
 | `deskpanel demo-astro <dir>` | anywhere | writes the astronomical clock for Greenwich into `<dir>`: `astro-night.json` and `sky-night.z` at `DEMO_NOW` (or now), `astro-day.json` and `sky-day.z` 16 h later, as `/api/v1/astro` and `/api/v1/astro/sky/{t}` serve them. The simulator renders them (`sim/run.sh` runs it at `DEMO_NOW` + 45 min, 8:45 PM in Greenwich) |
+| `deskpanel demo-photo <dir>` | anywhere | writes the demo's three drawn photos into `<dir>` as `photo-0.raw`, `photo-1.raw`, `photo-2.raw`: raw 800x480 little-endian RGB565, 768,000 bytes each (what a served picture inflates to). Prints nothing. The simulator shows them |
 | `deskpanel layout-default` | the server | collects once from the `.env` sources (GPU agents, TrueNAS) and prints the default layout as `layout.json` text. With no source answering, a template with `<gpu host>` and `<pool>` placeholders |
-| `deskpanel editor-demo` | anywhere | prints the screen editor demo's data: `{"layout", "sources", "panel", "cards"}` from the demo collectors at a fixed instant, with a made-up Prometheus and Home Assistant (`demo.go`). Committed as `editor/demo-data.json`; after changing the demo or a table the editor reads, run it in a Linux shell on the server, not Windows PowerShell (its `>` writes UTF-16): `sh dist.sh && ./dist/deskpanel-linux-amd64 editor-demo > editor/demo-data.json`, or without a build, `docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src golang:1.26-alpine go run . editor-demo > editor/demo-data.json` (`TestDemoDataCurrent` fails until you do) |
+| `deskpanel editor-demo` | anywhere | prints the screen editor demo's data: `{"layout", "sources", "panel", "cards", "photos", "photo_thumbs"}` from the demo collectors at a fixed instant, with a made-up Prometheus and Home Assistant (`demo.go`); `photos` is what `GET /api/v1/editor/photos` answers in the demo and `photo_thumbs` each drawn photo's thumbnail, `{id: base64 JPEG}`. Committed as `editor/demo-data.json`; after changing the demo or a table the editor reads, run it in a Linux shell on the server, not Windows PowerShell (its `>` writes UTF-16): `sh dist.sh && ./dist/deskpanel-linux-amd64 editor-demo > editor/demo-data.json`, or without a build, `docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src golang:1.26-alpine go run . editor-demo > editor/demo-data.json` (`TestDemoDataCurrent` fails until you do) |
 
 **Demo mode**: `DEMO=1` replaces every source with lively fake data (`demo.go`):
 - GPUs working
@@ -25,6 +26,7 @@ One Go binary, two modes:
 - a Weather tab: moving radar frames, conditions, a Tornado Watch and a Wind Advisory; with
   **`DEMO_WARNING=1`** also a Tornado Warning over home (the takeover) and a warning outline
 - the astronomical clock's sky over Greenwich (51.48 N, 0.00 E, times in UTC) at the live time
+- three photos drawn by code for the photo frame, read-only (see [Photos](#photos))
 
 The event watcher runs on it too, so demo events reach the bell.
 
@@ -146,6 +148,7 @@ Custom App → Install via YAML, or the `midclt` line in the file). The NVIDIA r
 | `CARD_<NAME>` | one whole HTTP header line, `Name: value`, for a JSON card that names it as `header_env` (only `CARD_` then `A-Z`, `0-9`, `_`, at most 40 characters after the prefix; a layout naming any other variable is refused, so `PANEL_TOKEN` and the TrueNAS key can never be sent to a URL). See [the JSON source](#the-json-source) |
 | `HA_URL` | Home Assistant's base URL for `{"ha": …}` values, `http(s)://host:8123`. Compose uses host networking, so on the same server it is `http://127.0.0.1:8123`. Unset = `set HA_URL`. See [the Home Assistant source](#the-home-assistant-source) |
 | `HA_TOKEN` | a Home Assistant long-lived access token, sent only to `HA_URL`. Unset = `set HA_TOKEN` |
+| `PHOTOS_DIR` | the folder for the photo frame's pictures, uploaded in the screen editor. Default: `photos/` in `NOTES_FILE`'s folder, so with the compose files it is `/data/photos` in the `notes` volume and nothing needs setting. Both unset = uploads answer 503 `set PHOTOS_DIR` (the log says so once). See [Photos](#photos) |
 | `PROFILES_FILE` | where the light profiles saved from the panel are kept. Default: `profiles.json` in `NOTES_FILE`'s folder, so with the compose files it is `/data/profiles.json` in the `notes` volume and nothing needs setting. Both unset = kept in memory only (the log says so once). See [Lights and profiles](#lights-and-profiles) |
 | `DEMO`, `DEMO_WARNING` | `DEMO=1` fake data everywhere; add `DEMO_WARNING=1` for the demo Tornado Warning over home. `1`/`true`/`yes`/`on` turns a flag on, `0`/`false`/`no`/`off`/empty turns it off (`yes`/`no`/`on`/`off` in any case), anything else stops the aggregator |
 
@@ -420,6 +423,62 @@ curl -i -X POST -H "Authorization: Bearer $T" $A/api/v1/profiles/morning/save
 curl -i -X POST -H "Authorization: Bearer $T" $A/api/v1/profiles/morning/apply
 ```
 
+### Photos
+
+The idle tour can show photos full screen with a clock (`"photos": true` in the layout's `tour`). They are uploaded
+in the screen editor and kept, already made into what the panel shows, in `PHOTOS_DIR` (`photos.go`).
+
+**What happens to an upload.** The body is one JPEG or PNG file, at most 25 MB and 60 megapixels; 30 megapixels for
+a 16-bit PNG and 20 for a progressive JPEG, which take more memory to decode (all read from the file's header
+before anything is decoded). The body has 2 minutes to arrive; a stalled upload is then dropped (408 `the upload
+took too long`) so the next one gets its turn. A JPEG's EXIF orientation (tag 0x0112, all 8 values) is applied; nothing
+else of the EXIF is read. The upright picture is cut to cover the screen: the panel's pixels are 1.0587 times wider
+than tall, so the centre 847:480 part is kept and scaled to 800x480 (area-averaged when shrinking, bilinear when
+enlarging; transparency shows black). It is then packed as RGB565 with an 8x8 ordered dither, so skies and other slow
+gradients don't band on a 16-bit screen. A 240x144 JPEG thumbnail is made from the same cut. **Neither the original
+file nor its name is kept**, and the log only ever says a photo's id and sizes.
+
+**Storage.** `PHOTOS_DIR` (default `photos/` beside `NOTES_FILE`, mode 0700) holds two files per photo, both 0600 and
+written through a temp file and a rename: `<id>.z`, the picture exactly as served, and `<id>.jpg`, the thumbnail.
+`<id>` is 12 hex characters of the SHA-256 of the picture's 768,000 RGB565 bytes, so the same picture uploaded
+twice is one photo. The folder is the list (newest first by the `.z` file's time); at most 200 photos. To remove
+them all, empty the folder. Both files are fsynced before they get their names. An empty `<id>.z` (what a crash
+can still leave) is not a photo: it isn't listed, served or counted, and uploading that picture again writes it.
+At start, leftover `*.tmp` files, empty pictures and thumbnails without a picture are removed (only files named
+like a photo's; anything else in the folder is left alone).
+
+| Route | Token | Does |
+|---|---|---|
+| `GET /api/v1/photo?not={id}` | panel | a random photo other than `not` (the same one when it is the only one). 200 with the picture as the body; 404 `no photos` |
+| `GET /api/v1/editor/photos` | editor | `{"photos": [{"id", "added", "bytes"}], "max": 200, "dir_ok": true}`: `added` unix seconds, `bytes` the size of `<id>.z`, `dir_ok` whether uploads have a folder to go to |
+| `POST /api/v1/editor/photos` | editor | body = the image file (no form, no file name). 201 `{"id"}`; 200 `{"id"}` when that picture was already there |
+| `GET /api/v1/editor/photos/{id}/thumb` | editor | the JPEG thumbnail; 404 |
+| `DELETE /api/v1/editor/photos/{id}` | editor | 204; 404 `no such photo` |
+
+The panel's token can only fetch processed pictures; listing, uploading and deleting need `EDITOR_TOKEN` (and get
+the editor's 1 s wait on a wrong one). Upload refusals are `{"message": …}`: **415** `JPEG or PNG only` (anything
+else, or a file that doesn't decode), **413** `over 25 MB` or `too large` (over its megapixel ceiling), **408** `the upload took too long`, **409** `200 photos
+is the most`, **429** `busy, try again` (one upload, so one decode, at a time: send them one after another), **503**
+`set PHOTOS_DIR` (neither it nor `NOTES_FILE` is set), **500** `can't write to the photos folder`, **403** `not in
+the demo`. A refused or failed upload leaves no file behind. Ids in paths must match `^[0-9a-f]{12}$`.
+
+**The picture on the wire.** `GET /api/v1/photo` answers `Content-Type: application/octet-stream`, `X-Photo: <id>`,
+`X-Photos: <count>` (how many photos there are at that moment: with `1`, asking again only gets the same picture, so
+the panel doesn't), `Content-Length` and `Cache-Control: no-store`. The body is `<id>.z`: one zlib stream (default level, as the radar
+frames and sky pictures are packed) that inflates to exactly 768,000 bytes, 800x480 pixels, rows top to bottom,
+each pixel a little-endian RGB565 word. There is no ETag: every answer is meant to be another picture.
+
+```sh
+E=$(grep ^EDITOR_TOKEN= .env | cut -d= -f2)
+curl -X POST -H "Authorization: Bearer $E" --data-binary @photo.jpg $A/api/v1/editor/photos   # {"id":"859465788b78"}
+curl -H "Authorization: Bearer $E" $A/api/v1/editor/photos
+curl -i -H "Authorization: Bearer $T" -o photo.z "$A/api/v1/photo?not=859465788b78"
+go run . demo-photo /tmp/photos                                # the simulator's pictures (needs Go; in Docker otherwise)
+```
+
+`DEMO=1` has three pictures drawn by code (hills at dusk, a crescent moon over a ridge, a flat sunrise) and takes
+no uploads or deletes.
+
 ## Layout
 
 The tabs on the panel come from `GET /api/v1/layout`, which serves `LAYOUT_FILE` when it is valid and
@@ -441,8 +500,14 @@ curl -i -H "Authorization: Bearer $T" -H 'If-None-Match: "<etag>"' $A/api/v1/lay
   A pool card's `src` is cut to 24 bytes the way the TrueNAS collector cuts pool names, so a long name in the
   file still matches. The ETag is a hash of the document, `Cache-Control: no-cache`.
 - **`tour`.** An optional root key of the file, `{"on","idle_min" 1-120,"clock_s" 5-600,"tab_s" 5-600,"clock","skip":[tab names]}`,
-  every part optional. The response always carries it complete: `{"on","idle_s","clock_s","tab_s","clock","skip"}`, idle in seconds and `skip` as 0-based tab indexes. Firmware
+  every part optional. The response always carries it complete: `{"on","idle_s","clock_s","tab_s","clock","skip","photos","photo_s"}`, idle in seconds and `skip` as 0-based tab indexes. Firmware
   without the feature ignores it (unknown root key) and keeps 5 min / 60 s / 20 s.
+  `"photos": true` (default false) adds the Photos step ([Photos](#photos)) and `"photo_s"` (default 30, 5 to 600:
+  `tour photo_s 3: 5 to 600`) is how long each photo stays. With photos on, a tour with the clock off and every tab
+  skipped is allowed (the plain photo frame); without them it is still `tour has nothing to show`.
+- **`background`.** An optional root key of the file: `none` (the default), `dots`, `grid` or `lines`, a faint texture
+  the panel draws behind the cards; anything else is `background 'x': none, dots, grid or lines`. The response carries
+  it as `"bg": "dots"` between `tour` and `tabs`, and leaves it out for none. Older firmware ignores both additions.
 - **503 "layout not ready yet"** until the first layout exists after a restart. With a `layout.json` that is
   immediate. Without one the default waits for the GPU and TrueNAS collectors' first runs (each times out at
   20 s), at most 25 s. The panel treats a 503 as "keep what's shown", so a restart never flashes a short
@@ -505,6 +570,9 @@ its own, never reused (the editor stays off if it equals `PANEL_TOKEN` or `NOTIF
   the card answered as `/api/v1/cards` serves it (`st`, `v`, `v2`, `f`, `sub`, `g`, `th`), or `{"error"}` (the
   card's own reason, or `parseLayout`'s rule). One at a time and one a second, else 429.
 - `GET /api/v1/editor/preview` : `{"panel", "cards"}`, the documents `/api/v1/panel` and `/api/v1/cards` serve now, byte for byte.
+- `GET`, `POST /api/v1/editor/photos`, `GET /api/v1/editor/photos/{id}/thumb`, `DELETE /api/v1/editor/photos/{id}` : the photo
+  frame's pictures, see [Photos](#photos). `sources.tour` also carries the photo step's defaults and limits (`photos`,
+  `photo_s`, `photo_s_min`, `photo_s_max`), and `sources.backgrounds` the background names, the default first.
 
 ## Weather
 

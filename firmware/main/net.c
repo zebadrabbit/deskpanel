@@ -46,8 +46,9 @@
 // Radar frames: zlib RGB565 800x368, inflated as they stream in, straight into a frame buffer.
 #define FRAME_BYTES (800 * 368 * 2)
 #define FRAME_BUFS  6             // 5 on screen + 1 downloading
-#define NET_STACK   6144          // bytes; see the "never used" log: if its high-water mark shows under 1024 B unused after 30 min, raise this to 8192
+#define NET_STACK   7168          // bytes (6144 until the photo download, whose loop serves taps one call deeper); see the "never used" log: if its high-water mark shows under 1024 B unused after 30 min, raise this to 8192
 #define PSRAM_SPARE (1024 * 1024) // free-PSRAM target; short of it, make do with one buffer fewer
+#define PSRAM_FLOOR (600 * 1024)  // and never start with less free than this: more buffers go, down to 3 (beside a photo: 4)
 
 // Last good document on the SD card, shown greyed after a reboot until live data arrives.
 #define SD_MOUNT      "/sdcard"
@@ -67,6 +68,18 @@
 #define SAVE_EVERY_US (60LL * 1000 * 1000)    // the doc changes every poll; spare the card
 #define SKY_SAVE_US   (6LL * 3600 * 1000 * 1000) // sky.raw is 285 KB: rewrite at most every 6 h (only a placeholder after a reboot)
 #define SKY_DL_US     (15LL * 1000 * 1000)      // wall-clock limit for one whole sky download
+// The tour's photo: one 800x480 RGB565 picture, only while the applied layout has photos on.
+#define PHOTO_BYTES    (800 * 480 * 2)
+// PSRAM that must stay free beside it, or photos stay off: JSON parse trees and the fonts' glyph caches live there
+// too. A photo taken at boot (below) gets this by the radar keeping one frame buffer fewer; switched on later,
+// there is no such room, so the panel restarts once to take it at boot.
+#define PHOTO_FREE_MIN (500 * 1024)
+#define PHOTO_DL_US    (60LL * 1000 * 1000)     // wall-clock limit for one download (several hundred KB at most)
+#define PHOTO_GAP_US   (10LL * 1000 * 1000)     // never two requests to /api/v1/photo closer than this, whatever asks
+#define PHOTO_SAVE_US  (6LL * 3600 * 1000 * 1000) // photo.raw is 750 KB: rewrite at most every 6 h, as sky.raw (a restart only needs some photo)
+#define SD_PHOTO       SD_MOUNT "/photo.raw"    // the last photo saved, raw
+#define SD_PHOTO_TMP   SD_MOUNT "/photo.tmp"    // written whole, then renamed over SD_PHOTO
+#define SD_PHOTO_ID    SD_MOUNT "/photo.id"     // its id, 12 hex characters and a NUL
 #define AX_POLL_MS    60000                  // astro poll interval
 #define AX_NOLOC_MS   (10 * 60000)            // ... when the aggregator has no location (404)
 
@@ -94,11 +107,28 @@ static uint32_t panel_seq;
 
 // POSTs the UI asks for: UI -> net task; results of card dones: net task -> UI.
 typedef struct {
-    char kind;    // 'd' = mark card done, 'r' = notes read up to id, 'a' = fetch weather alert id,
+    char kind;    // 'd' = mark card done, 'r' = notes read up to id, 'a' = fetch weather alert id, 'w' = photo work,
     char id[24];  // 'l' = light card id + arg, 'p' = profile card id + arg
     char arg[16]; // 'l' / 'p': the action ("toggle", "bri/15", "color/blue", "apply", "save")
 } req_t;
 static QueueHandle_t req_q, result_q, act_q; // act_q: results of 'l' and 'p' (result_q is the board card's)
+// The photo (see net.h). photo_mutex guards the buffer's existence: the net task holds it for a whole fetch and save,
+// the UI only try-locks it (net_photo_enable); whoever holds it brings the buffer in line with photo_on (photo_sync).
+// The flags, id and seq are read and written under `lock`.
+static SemaphoreHandle_t photo_mutex;
+static uint16_t *photo_buf;       // NULL while photos are off (or were refused)
+static volatile bool photo_on;    // the applied layout has photos on (UI writes)
+static volatile bool photo_busy;  // the net task is in photo_work()
+static bool photo_have, photo_wanted, photo_fetching, photo_tried_sd, photo_refused;
+static bool photo_probe;  // the UI asked how many photos there are now (headers only; the buffer isn't touched)
+static bool photo_intact; // net task: the buffer holds photo_id's picture whole (a download that began has not ended)
+static int photo_count = -1; // the aggregator's X-Photos: how many it has; -1 unknown (never asked, or an older one)
+static int64_t photo_req_us; // net task: when the last request went out; 0 none yet
+static char photo_id[13];
+static uint32_t photo_seq;
+static int photo_status;
+static int64_t photo_saved_us = -1; // -1 = not since boot
+EXT_RAM_BSS_ATTR static char photo_in[4096]; // the download's compressed bytes, a read at a time
 static int64_t cx_soon_us; // net task: poll /cards again at this time (a light or profile POST just went out); 0 none
 
 // HTTP response capture (net task only): on_http appends to buf, keeping len below cap.
@@ -318,6 +348,115 @@ bool net_sky_take(const uint16_t **px, long long *t, uint32_t *seen)
     }
     xSemaphoreGive(wx_mutex);
     return fresh;
+}
+
+bool net_photo_take(const uint16_t **px, char id[13], uint32_t *seen)
+{
+    taskENTER_CRITICAL(&lock);
+    bool fresh = photo_on && photo_buf && photo_have && photo_seq != *seen;
+    if (fresh) {
+        *px = photo_buf;
+        memcpy(id, photo_id, 13);
+        *seen = photo_seq;
+        photo_wanted = false; // the UI has one to show: nothing may overwrite it until it asks again
+    }
+    taskEXIT_CRITICAL(&lock);
+    return fresh;
+}
+
+int net_photo_status(void)
+{
+    taskENTER_CRITICAL(&lock);
+    int s = photo_status;
+    taskEXIT_CRITICAL(&lock);
+    return s;
+}
+
+int net_photo_count(void)
+{
+    taskENTER_CRITICAL(&lock);
+    int n = photo_count;
+    taskEXIT_CRITICAL(&lock);
+    return n;
+}
+
+bool net_photo_ready(void) { return photo_on && photo_buf != NULL; }
+
+// Bring the buffer in line with photo_on. Call with photo_mutex held. Refuses (once per switch-on, logged) when
+// the picture wouldn't leave PHOTO_FREE_MIN of PSRAM free.
+static bool photo_boot; // the saved layout had photos on at boot: the buffer was asked for before the radar's
+
+static void photo_sync(void)
+{
+    if (photo_on && !photo_buf && !photo_refused) {
+        size_t free_b = heap_caps_get_free_size(MALLOC_CAP_SPIRAM), big = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        if (free_b >= PHOTO_BYTES + PHOTO_FREE_MIN && big >= PHOTO_BYTES) {
+            photo_buf = heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM);
+        }
+        photo_refused = !photo_buf;
+        if (photo_refused) {
+            ESP_LOGW(TAG, "photos: off, no room for a picture: PSRAM %u KB free, largest block %u KB, need %u + %u KB",
+                     (unsigned)(free_b / 1024), (unsigned)(big / 1024), (unsigned)(PHOTO_BYTES / 1024), (unsigned)(PHOTO_FREE_MIN / 1024));
+            // Switched on while running: the room is made at boot, from the saved layout (net_start). Once only: not
+            // when this boot already had photos on, not without the saved copy, not straight after such a restart.
+            if (!photo_boot && sd_ok && lx_have && !lx_dirty && esp_reset_reason() != ESP_RST_SW) {
+                ESP_LOGW(TAG, "photos: restarting once to make room for a picture");
+                vTaskDelay(pdMS_TO_TICKS(300)); // let the log line out
+                esp_restart();
+            }
+        } else {
+            ESP_LOGI(TAG, "photos: on, %u KB buffer, PSRAM %u KB free", (unsigned)(PHOTO_BYTES / 1024),
+                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+            net_log_heap("photos enabled");
+        }
+    } else if (!photo_on && (photo_buf || photo_refused)) {
+        taskENTER_CRITICAL(&lock);
+        photo_have = photo_wanted = photo_probe = false;
+        photo_status = 0;
+        photo_count = -1;
+        photo_id[0] = '\0';
+        taskEXIT_CRITICAL(&lock);
+        free(photo_buf);
+        photo_buf = NULL;
+        photo_refused = photo_tried_sd = photo_intact = false;
+        ESP_LOGI(TAG, "photos: off, buffer freed");
+    }
+}
+
+static bool request(char kind, const char *id, const char *arg);
+
+bool net_photo_enable(bool on)
+{
+    photo_on = on;
+    if (!photo_mutex) {
+        return false; // before net_start
+    }
+    if (xSemaphoreTake(photo_mutex, 0) == pdTRUE) {
+        photo_sync();
+        xSemaphoreGive(photo_mutex);
+    } // else the net task is in its photo work: it brings the buffer in line itself (net_photo_ready() says when)
+    request('w', "", ""); // the net task: load the saved photo, or remove it
+    return net_photo_ready();
+}
+
+void net_photo_probe(void)
+{
+    taskENTER_CRITICAL(&lock);
+    photo_probe = photo_on;
+    taskEXIT_CRITICAL(&lock);
+    request('w', "", "");
+}
+
+void net_photo_want(void)
+{
+    taskENTER_CRITICAL(&lock);
+    bool ask = photo_on && !photo_fetching;
+    photo_wanted |= ask;
+    taskEXIT_CRITICAL(&lock);
+    if (!ask) {
+        return;
+    }
+    request('w', "", ""); // wakes the net task; if the queue is full, its next pass sees the flag
 }
 
 int net_layout_status(void)
@@ -1053,6 +1192,23 @@ typedef struct {
     tinfl_status st; // NEEDS_MORE_INPUT until the stream ends or breaks
 } inflate_t;
 
+// Inflate the next `left` bytes of the stream into f->out.
+static void inflate_more(inflate_t *f, const mz_uint8 *in, size_t left)
+{
+    while (left && f->st == TINFL_STATUS_NEEDS_MORE_INPUT) { // tinfl may stop before the chunk's end
+        size_t n_in = left, n_out = f->cap - f->len;
+        f->st = tinfl_decompress(&inflater, in, &n_in, f->out, f->out + f->len, &n_out,
+                                 TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_HAS_MORE_INPUT |
+                                     TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if (!n_in && !n_out && f->st == TINFL_STATUS_NEEDS_MORE_INPUT) {
+            f->st = TINFL_STATUS_FAILED; // no progress: give up rather than spin
+        }
+        in += n_in;
+        left -= n_in;
+        f->len += n_out;
+    }
+}
+
 static esp_err_t on_frame(esp_http_client_event_t *e)
 {
     inflate_t *f = e->user_data;
@@ -1069,18 +1225,7 @@ static esp_err_t on_frame(esp_http_client_event_t *e)
     }
     const mz_uint8 *in = e->data;
     size_t left = e->data_len;
-    while (left && f->st == TINFL_STATUS_NEEDS_MORE_INPUT) { // tinfl may stop before the chunk's end
-        size_t n_in = left, n_out = f->cap - f->len;
-        f->st = tinfl_decompress(&inflater, in, &n_in, f->out, f->out + f->len, &n_out,
-                                 TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_HAS_MORE_INPUT |
-                                     TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-        if (!n_in && !n_out && f->st == TINFL_STATUS_NEEDS_MORE_INPUT) {
-            f->st = TINFL_STATUS_FAILED; // no progress: give up rather than spin
-        }
-        in += n_in;
-        left -= n_in;
-        f->len += n_out;
-    }
+    inflate_more(f, in, left);
     return ESP_OK;
 }
 
@@ -1252,19 +1397,26 @@ static void fetch_alert(int n, bool up)
 
 void net_log_heap(const char *why)
 {
-    ESP_LOGI(TAG, "%s: internal %u KB free, largest %u KB, min %u KB; PSRAM %u KB", why,
+    ESP_LOGI(TAG, "%s: internal %u KB free, largest %u KB, min %u KB; PSRAM %u KB, largest %u KB", why,
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
-             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
 }
 
 // One request from the UI (a tap): the POST or alert fetch, and its result onto the queue its card reads.
+static void photo_work(bool up);
+
 static void serve(const req_t *q, bool up)
 {
     feed(); // taps can keep the caller's loop going (with Wi-Fi down they post nothing)
     if (q->kind == 'a') {
         fetch_alert(atoi(q->id), up);
+        return;
+    }
+    if (q->kind == 'w') { // the UI switched photos on or off, or wants another
+        photo_work(up);
         return;
     }
     char path[80]; // the longest: /api/v1/profiles/ + 23 + / + 15
@@ -1285,6 +1437,206 @@ static void serve(const req_t *q, bool up)
         xQueueSend(act_q, &r, 0); // full (nobody reading): dropped, and the card's own 10 s timeout tidies up
         cx_soon_us = esp_timer_get_time() + 1500 * 1000LL; // the aggregator has re-read the light by then
     }
+}
+
+static bool serve_waiting(bool up);
+
+typedef struct {
+    char id[13]; // X-Photo
+    int count;   // X-Photos; -1 without the header (an older aggregator)
+} photo_hdr_t;
+
+static esp_err_t on_photo_header(esp_http_client_event_t *e)
+{
+    photo_hdr_t *h = e->user_data;
+    if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "X-Photo")) {
+        strlcpy(h->id, e->header_value, sizeof h->id);
+    } else if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "X-Photos")) {
+        h->count = atoi(e->header_value);
+    }
+    return ESP_OK;
+}
+
+static bool hex12(const char *id) { return strlen(id) == 12 && strspn(id, "0123456789abcdef") == 12; }
+
+// GET /api/v1/photo?not=<the id held> straight into photo_buf, inflating as it arrives. Read a piece at a time
+// (not esp_http_client_perform) so the request queue is served between pieces from here, not from inside a callback:
+// a tap never waits behind the picture. Returns the status: 200 only with the whole picture and its id; 404 no
+// photos; -1 anything else. Photos switched off in the layout stops it at the next piece.
+// The body is not read, and the buffer not touched, when only the headers are wanted (`probe`: how many photos are
+// there now?) or when the picture answered is the one the buffer already holds whole (the aggregator's only photo).
+static int get_photo(photo_hdr_t *h, bool up, bool probe)
+{
+    static char url[192]; // (static: this runs one call deeper than the other requests)
+    static esp_http_client_config_t cfg;
+    feed();
+    snprintf(url, sizeof url, "%s/api/v1/photo%s%s", settings.aggregator_url, photo_id[0] ? "?not=" : "", photo_id);
+    cfg = (esp_http_client_config_t){.url = url, .timeout_ms = 10000, .event_handler = on_photo_header, .user_data = h};
+    *h = (photo_hdr_t){.count = -1};
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) {
+        return -1;
+    }
+    photo_req_us = esp_timer_get_time();
+    esp_http_client_set_header(c, "Authorization", auth);
+    int status = -1;
+    inflate_t f = {.out = (uint8_t *)photo_buf, .cap = PHOTO_BYTES, .st = TINFL_STATUS_NEEDS_MORE_INPUT};
+    int64_t t0 = esp_timer_get_time();
+    if (esp_http_client_open(c, 0) == ESP_OK && esp_http_client_fetch_headers(c) >= 0) {
+        status = esp_http_client_get_status_code(c);
+        bool held = photo_intact && hex12(h->id) && !strcmp(h->id, photo_id);
+        if (status == 200 && (probe || held)) {
+            status = hex12(h->id) ? 200 : -1; // headers only
+        } else if (status == 200) {
+            photo_intact = false;
+            tinfl_init(&inflater);
+            int n;
+            while (f.st == TINFL_STATUS_NEEDS_MORE_INPUT && photo_on && esp_timer_get_time() - t0 < PHOTO_DL_US &&
+                   (n = esp_http_client_read(c, photo_in, sizeof photo_in)) > 0) {
+                inflate_more(&f, (const mz_uint8 *)photo_in, (size_t)n);
+                feed();
+                serve_waiting(up); // (never another photo: photo_busy; never the inflater: only this and the pass use it)
+            }
+            if (f.st != TINFL_STATUS_DONE || f.len != PHOTO_BYTES || !hex12(h->id)) {
+                ESP_LOGW(TAG, "photo: inflate %d after %u bytes in %d ms", f.st, (unsigned)f.len,
+                         (int)((esp_timer_get_time() - t0) / 1000));
+                status = -1;
+            }
+            photo_intact = status == 200;
+        }
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    ESP_LOGI(TAG, "GET /api/v1/photo -> %d in %d ms, %u bytes read, %d photos", status,
+             (int)((esp_timer_get_time() - t0) / 1000), (unsigned)f.len, h->count);
+    return status;
+}
+
+// photo.raw through photo.tmp, a piece at a time with the request queue served between; then its id. A failure is
+// logged and ignored: the saved photo only spares a dark screen after a restart.
+static void save_photo(bool up)
+{
+    FILE *fp = fopen(SD_PHOTO_TMP, "w");
+    bool ok = fp != NULL;
+    for (size_t off = 0, n; ok && off < PHOTO_BYTES && photo_on; off += n) {
+        n = PHOTO_BYTES - off < 16384 ? PHOTO_BYTES - off : 16384;
+        ok = fwrite((const char *)photo_buf + off, 1, n, fp) == n;
+        feed();
+        serve_waiting(up);
+    }
+    ok = fp && fclose(fp) == 0 && ok && photo_on;
+    if (ok && rename(SD_PHOTO_TMP, SD_PHOTO) != 0) { // FATFS rename can't overwrite (as save_atomic)
+        unlink(SD_PHOTO);
+        ok = rename(SD_PHOTO_TMP, SD_PHOTO) == 0;
+    }
+    ok = ok && save_atomic(SD_PHOTO_ID, SD_PHOTO_TMP, photo_id, sizeof photo_id);
+    if (!ok) {
+        unlink(SD_PHOTO_TMP); // no half picture left behind (load_photo_copy would refuse it, but it is 750 KB)
+        ESP_LOGW(TAG, "photo: not saved to the SD card");
+    }
+}
+
+// The saved photo into the buffer (a file of exactly PHOTO_BYTES; photo.tmp is the power-cut fallback), in pieces.
+static bool load_photo_copy(bool up)
+{
+    const char *paths[] = {SD_PHOTO, SD_PHOTO_TMP};
+    for (int i = 0; i < 2; i++) {
+        FILE *fp = fopen(paths[i], "r");
+        if (!fp) {
+            continue;
+        }
+        size_t off = 0, n;
+        while (off < PHOTO_BYTES && (n = fread((char *)photo_buf + off, 1, PHOTO_BYTES - off < 32768 ? PHOTO_BYTES - off : 32768, fp)) > 0) {
+            off += n;
+            feed();
+            serve_waiting(up);
+        }
+        bool whole = off == PHOTO_BYTES && fgetc(fp) == EOF;
+        fclose(fp);
+        if (whole) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The photo's work, on the net task: bring the buffer in line with the layout (photos off: free it and remove the
+// saved files), once per switch-on publish the picture saved on the SD card, and fetch another when the UI asked.
+static void photo_work(bool up)
+{
+    if (photo_busy) {
+        return; // a 'w' served from inside this very fetch
+    }
+    photo_busy = true;
+    xSemaphoreTake(photo_mutex, portMAX_DELAY); // the UI only try-locks
+    photo_sync();
+    if (photo_buf && photo_on) {
+        if (!photo_tried_sd) {
+            photo_tried_sd = true;
+            char id[13] = "";
+            FILE *fp = sd_ok ? fopen(SD_PHOTO_ID, "r") : NULL;
+            if (fp) {
+                id[fread(id, 1, 12, fp)] = '\0';
+                fclose(fp);
+            }
+            if (sd_ok && !photo_have && load_photo_copy(up)) {
+                taskENTER_CRITICAL(&lock);
+                strlcpy(photo_id, hex12(id) ? id : "", sizeof photo_id);
+                photo_have = true;
+                photo_wanted = false; // the UI's first ask is answered by this one
+                photo_seq++;
+                taskEXIT_CRITICAL(&lock);
+                photo_intact = true;
+                photo_saved_us = esp_timer_get_time(); // the card has one
+                ESP_LOGI(TAG, "photo: showing the saved picture");
+            }
+        }
+        for (;;) { // again if the UI asked for the next one while this one was being saved
+            // PHOTO_GAP_US between requests, whoever asks: what is wanted waits for the next pass.
+            bool soon = photo_req_us && esp_timer_get_time() - photo_req_us < PHOTO_GAP_US;
+            taskENTER_CRITICAL(&lock);
+            bool go = photo_on && photo_wanted && !soon; // decided together with dropping the old picture: the UI can't take it in between
+            bool probe = photo_on && photo_probe && !soon && !go; // (a fetch brings the count too)
+            if (go) {
+                photo_wanted = photo_have = false;
+                photo_fetching = true;
+            }
+            photo_probe = photo_probe && soon;
+            taskEXIT_CRITICAL(&lock);
+            if (!go && !probe) {
+                break;
+            }
+            photo_hdr_t h;
+            int status = up ? get_photo(&h, up, probe) : -1;
+            bool fresh = go && status == 200 && strcmp(h.id, photo_id); // not the picture the card already has
+            taskENTER_CRITICAL(&lock);
+            photo_fetching = false;
+            if (status == 200 || status == 404) {
+                photo_count = status == 404 ? 0 : h.count;
+            }
+            if (go) {
+                photo_status = status;
+            }
+            if (go && status == 200) {
+                memcpy(photo_id, h.id, sizeof photo_id);
+                photo_have = true;
+                photo_seq++;
+            }
+            taskEXIT_CRITICAL(&lock);
+            if (fresh && sd_ok && (photo_saved_us < 0 || esp_timer_get_time() - photo_saved_us >= PHOTO_SAVE_US)) {
+                photo_saved_us = esp_timer_get_time(); // a failed write waits too: spare a failing card
+                save_photo(up);
+            }
+        }
+        photo_sync(); // switched off meanwhile
+    }
+    if (!photo_on && sd_ok) { // (here, not in photo_sync: the UI task runs that too)
+        unlink(SD_PHOTO);
+        unlink(SD_PHOTO_TMP);
+        unlink(SD_PHOTO_ID);
+    }
+    xSemaphoreGive(photo_mutex);
+    photo_busy = false;
 }
 
 // Serve whatever taps are waiting, without waiting for one: called between a pass's requests, so a tap waits behind
@@ -1381,6 +1733,11 @@ static void net_task(void *arg)
                     soon |= serve_waiting(up);
                     fetch_sky();
                 }
+                // (a 'w' that didn't fit in the queue or came with the Wi-Fi down, one held back by PHOTO_GAP_US, or
+                // the buffer not yet in line with the layout)
+                if (photo_wanted || photo_probe || (photo_on != (photo_buf != NULL) && !photo_refused)) {
+                    photo_work(up);
+                }
             }
             wait_ms = ok ? POLL_MS : (wait_ms * 2 < POLL_MAX_MS ? wait_ms * 2 : POLL_MAX_MS); // aggregator down: back off
         }
@@ -1399,6 +1756,7 @@ void net_start(void)
 {
     panel_mutex = xSemaphoreCreateMutex();
     wx_mutex = xSemaphoreCreateMutex();
+    photo_mutex = xSemaphoreCreateMutex();
     req_q = xQueueCreate(8, sizeof(req_t));
     result_q = xQueueCreate(4, sizeof(net_done_t));
     act_q = xQueueCreate(8, sizeof(net_act_t));
@@ -1434,16 +1792,29 @@ void net_start(void)
         return;
     }
 
+    // The tour's photo (750 KB), when the saved layout has photos on: before the radar's buffers, which then keep one
+    // fewer (below). The UI's net_photo_enable() confirms or frees it once it has applied a layout.
+    if (lx_have && lx_shared.tour_on && lx_shared.tour_photos) {
+        photo_boot = photo_on = true;
+        photo_buf = heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM);
+        photo_refused = !photo_buf;
+        ESP_LOGI(TAG, "photos: %s at boot, PSRAM free %u KB", photo_buf ? "buffer taken" : "no room",
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    }
+
     // Radar frame buffers, taken once at boot while PSRAM is still in one piece.
     while (nbuf < FRAME_BUFS && (fbuf[nbuf] = heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM))) {
         nbuf++;
     }
     size_t spare = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     ESP_LOGI(TAG, "frames: %d buffers, PSRAM free %u KB", nbuf, (unsigned)(spare / 1024));
-    if (nbuf == FRAME_BUFS && spare < PSRAM_SPARE) {
-        heap_caps_free(fbuf[--nbuf]); // the loop shows 4 frames while one is replaced
-        ESP_LOGW(TAG, "frames: 5 buffers, PSRAM free %u KB",
-                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    // Short of the target with all 6: one goes (the loop shows 4 frames while one is replaced). Still under the floor
+    // (a photo took its share): more go, down to 3; the loop is then that much shorter.
+    while (nbuf > 3 && (nbuf == FRAME_BUFS ? spare < PSRAM_SPARE : spare < PSRAM_FLOOR)) {
+        heap_caps_free(fbuf[--nbuf]);
+        fbuf[nbuf] = NULL;
+        spare = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        ESP_LOGW(TAG, "frames: %d buffers, PSRAM free %u KB", nbuf, (unsigned)(spare / 1024));
     }
 
     esp_err_t err = nvs_flash_init(); // the Wi-Fi driver needs NVS even with RAM storage

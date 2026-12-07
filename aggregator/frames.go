@@ -33,6 +33,11 @@ func encodeRGB565(img *image.RGBA) ([]byte, error) {
 			raw = binary.LittleEndian.AppendUint16(raw, rgb565(row[x*4], row[x*4+1], row[x*4+2]))
 		}
 	}
+	return zlibPack(raw)
+}
+
+// zlibPack is how every picture for the panel is compressed: one zlib stream at the default level.
+func zlibPack(raw []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zlib.NewWriter(&buf)
 	if _, err := zw.Write(raw); err != nil {

@@ -43,6 +43,8 @@ static void parse_tour(const cJSON *t, layout_t *out)
     if (cJSON_IsBool(js_get(t, "clock"))) {
         out->tour_clock = js_yes(t, "clock");
     }
+    out->tour_photo_ms = secs(t, "photo_s", 30000, 5, 600);
+    out->tour_photos = cJSON_IsBool(js_get(t, "photos")) && js_yes(t, "photos");
     for (const cJSON *s = js_first(t, "skip"); s; s = s->next) {
         if (cJSON_IsNumber(s) && s->valuedouble >= 0 && s->valuedouble < LAYOUT_MAX_TABS) {
             out->tour_skip |= (uint8_t)(1u << s->valueint);
@@ -89,6 +91,13 @@ bool layout_parse(const char *json, size_t len, layout_t *out)
         }
     }
     parse_tour(js_get(root, "tour"), out); // (NULL-safe: no block gives the defaults)
+    const cJSON *bg = js_get(root, "bg");
+    static const char *const bgs[] = {"dots", "grid", "lines"};
+    for (int i = 0; i < 3 && cJSON_IsString(bg); i++) {
+        if (!strcmp(bg->valuestring, bgs[i])) {
+            out->bg = (uint8_t)(LAYOUT_BG_DOTS + i);
+        }
+    }
     cJSON_Delete(root);
     return true;
 }

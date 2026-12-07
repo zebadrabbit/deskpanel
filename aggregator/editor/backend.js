@@ -85,3 +85,33 @@ export async function test(spec) {
 export async function preview() {
   return json(await call('GET', 'preview'));
 }
+
+// The photo frame's pictures: {dir_ok, max, photos: [{id, added, bytes}]}, newest first.
+export async function photos() {
+  return json(await call('GET', 'photos'));
+}
+
+// photoThumb is a photo's thumbnail as a data: URL (the CSP lets an <img> load nothing else that needs the password).
+export async function photoThumb(id) {
+  const r = await call('GET', `photos/${encodeURIComponent(id)}/thumb`);
+  if (!r.ok) throw new Error((await reply(r)).message);
+  const blob = await r.blob();
+  return new Promise((done, fail) => {
+    const f = new FileReader();
+    f.onload = () => done(f.result);
+    f.onerror = () => fail(f.error);
+    f.readAsDataURL(blob);
+  });
+}
+
+// photoUpload sends one file: {ok, id, added (false: it was already there)} or {ok: false, status, message}.
+export async function photoUpload(file) {
+  const r = await call('POST', 'photos', file, {'Content-Type': file.type || 'application/octet-stream'});
+  const d = await reply(r);
+  return r.ok ? {ok: true, id: d.id, added: r.status === 201} : {ok: false, status: r.status, message: d.message || `${r.status} ${r.statusText}`};
+}
+
+export async function photoDelete(id) {
+  const r = await call('DELETE', 'photos/' + encodeURIComponent(id));
+  if (!r.ok) throw new Error((await reply(r)).message);
+}

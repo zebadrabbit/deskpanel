@@ -75,6 +75,14 @@ func main() {
 		if err := writeDemoAstro(os.Args[2], demoNow()); err != nil {
 			log.Fatal(err)
 		}
+	case "demo-photo":
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: deskpanel demo-photo <dir>")
+			os.Exit(2)
+		}
+		if err := writeDemoPhotos(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
 	case "layout-default":
 		if err := layoutDefault(); err != nil {
 			log.Fatal(err)
@@ -86,7 +94,7 @@ func main() {
 		}
 		os.Stdout.Write(b)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: deskpanel serve | deskpanel agent [addr] | deskpanel demo-json | deskpanel demo-weather <dir> | deskpanel demo-layout <dir> | deskpanel demo-cards <dir> | deskpanel demo-astro <dir> | deskpanel layout-default | deskpanel editor-demo")
+		fmt.Fprintln(os.Stderr, "usage: deskpanel serve | deskpanel agent [addr] | deskpanel demo-json | deskpanel demo-weather <dir> | deskpanel demo-layout <dir> | deskpanel demo-cards <dir> | deskpanel demo-astro <dir> | deskpanel demo-photo <dir> | deskpanel layout-default | deskpanel editor-demo")
 		os.Exit(2)
 	}
 }
@@ -329,6 +337,16 @@ func serve() {
 	addLayoutRoute(mux, token, layouts)
 	ed := newEditor(layouts)
 	ed.slots, ed.prom, ed.json, ed.demo, ed.panel, ed.cards = all, pm, js, dp, panelDoc, cardsBody
+	if demo {
+		ed.photos = newDemoPhotoStore()
+	} else {
+		pd := photosDir(os.Getenv)
+		if pd == "" {
+			log.Print("photos: PHOTOS_DIR and NOTES_FILE unset: nowhere to keep photos, uploads are off")
+		}
+		ed.photos = newPhotoStore(pd)
+	}
+	addPhotoRoute(mux, token, ed.photos)
 	addEditorRoutes(mux, os.Getenv("EDITOR_TOKEN"), ed)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "ok\n")

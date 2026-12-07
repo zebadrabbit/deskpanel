@@ -69,9 +69,13 @@ func headerEnvProblem(e string) string {
 
 // Layout is the owner-edited card layout: each tab is a 4 col x 6 row grid.
 type Layout struct {
-	Tour *Tour `json:"tour,omitempty"`
-	Tabs []Tab `json:"tabs"`
+	Tour       *Tour  `json:"tour,omitempty"`
+	Background string `json:"background,omitempty"` // one of backgrounds; "" is none
+	Tabs       []Tab  `json:"tabs"`
 }
+
+// backgrounds are the textures the panel can draw behind the cards; the first is the default.
+var backgrounds = []string{"none", "dots", "grid", "lines"}
 
 // Tour is the optional "tour" block of layout.json: when the panel idles, how long it shows each stop.
 // Every key is optional; tourDoc fills the defaults.
@@ -82,6 +86,8 @@ type Tour struct {
 	TabS    *int     `json:"tab_s,omitempty"`
 	Clock   *bool    `json:"clock,omitempty"`
 	Skip    []string `json:"skip,omitempty"` // tab names
+	Photos  *bool    `json:"photos,omitempty"`
+	PhotoS  *int     `json:"photo_s,omitempty"`
 }
 
 // docTour is the tour as served: always complete, skip as 0-based tab indexes.
@@ -92,22 +98,29 @@ type docTour struct {
 	TabS   int   `json:"tab_s"`
 	Clock  bool  `json:"clock"`
 	Skip   []int `json:"skip"`
+	Photos bool  `json:"photos"`
+	PhotoS int   `json:"photo_s"`
 }
 
-// tourDefault is the tour where layout.json says nothing (today's: 5 min alone, 60 s on the clock, 20 s a tab),
-// in layout.json's terms.
+// tourDefault is the tour where layout.json says nothing (today's: 5 min alone, 60 s on the clock, 20 s a tab; no
+// photos, 30 s each when on), in layout.json's terms, with photo_s's limits for the editor.
 var tourDefault = struct {
-	On      bool `json:"on"`
-	IdleMin int  `json:"idle_min"`
-	ClockS  int  `json:"clock_s"`
-	TabS    int  `json:"tab_s"`
-	Clock   bool `json:"clock"`
-}{true, 5, 60, 20, true}
+	On        bool `json:"on"`
+	IdleMin   int  `json:"idle_min"`
+	ClockS    int  `json:"clock_s"`
+	TabS      int  `json:"tab_s"`
+	Clock     bool `json:"clock"`
+	Photos    bool `json:"photos"`
+	PhotoS    int  `json:"photo_s"`
+	PhotoSMin int  `json:"photo_s_min"`
+	PhotoSMax int  `json:"photo_s_max"`
+}{true, 5, 60, 20, true, false, 30, 5, 600}
 
 // tourDoc is l's tour with tourDefault filled in.
 func tourDoc(l Layout) docTour {
 	td := tourDefault
-	d := docTour{On: td.On, IdleS: td.IdleMin * 60, ClockS: td.ClockS, TabS: td.TabS, Clock: td.Clock, Skip: []int{}}
+	d := docTour{On: td.On, IdleS: td.IdleMin * 60, ClockS: td.ClockS, TabS: td.TabS, Clock: td.Clock, Skip: []int{},
+		Photos: td.Photos, PhotoS: td.PhotoS}
 	t := l.Tour
 	if t == nil {
 		return d
@@ -126,6 +139,12 @@ func tourDoc(l Layout) docTour {
 	}
 	if t.Clock != nil {
 		d.Clock = *t.Clock
+	}
+	if t.Photos != nil {
+		d.Photos = *t.Photos
+	}
+	if t.PhotoS != nil {
+		d.PhotoS = *t.PhotoS
 	}
 	for i, tab := range l.Tabs {
 		if contains(t.Skip, tab.Name) {
@@ -150,6 +169,9 @@ func checkTour(l Layout) string {
 	if t.TabS != nil && (*t.TabS < 5 || *t.TabS > 600) {
 		return fmt.Sprintf("tour tab_s %d: 5 to 600", *t.TabS)
 	}
+	if td := tourDefault; t.PhotoS != nil && (*t.PhotoS < td.PhotoSMin || *t.PhotoS > td.PhotoSMax) {
+		return fmt.Sprintf("tour photo_s %d: %d to %d", *t.PhotoS, td.PhotoSMin, td.PhotoSMax)
+	}
 	seen := map[string]bool{}
 	for _, n := range t.Skip {
 		switch {
@@ -160,14 +182,17 @@ func checkTour(l Layout) string {
 		}
 		seen[n] = true
 	}
-	if d := tourDoc(l); d.On && !d.Clock && len(d.Skip) == len(l.Tabs) {
+	if d := tourDoc(l); d.On && !d.Clock && !d.Photos && len(d.Skip) == len(l.Tabs) { // photos alone: the plain photo frame
 		return "tour has nothing to show"
 	}
 	return ""
 }
 
 // tourLine is the line of the root "tour" key, 1 if there is none.
-func tourLine(data []byte) int {
+func tourLine(data []byte) int { return rootKeyLine(data, "tour") }
+
+// rootKeyLine is the line of the root object's key, 1 if there is none.
+func rootKeyLine(data []byte, key string) int {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	depth, wantKey := 0, false
 	for {
@@ -185,8 +210,8 @@ func tourLine(data []byte) int {
 			continue
 		}
 		if depth == 1 {
-			if s, ok := tok.(string); ok && wantKey && strings.EqualFold(s, "tour") { // as json.Unmarshal matches it
-				return lineAt(data, int(dec.InputOffset())-len(`"tour"`))
+			if s, ok := tok.(string); ok && wantKey && strings.EqualFold(s, key) { // as json.Unmarshal matches it
+				return lineAt(data, int(dec.InputOffset())-len(key)-2)
 			}
 			wantKey = !wantKey
 		}
@@ -647,6 +672,9 @@ func parseLayout(data []byte) (Layout, error) {
 	if msg := checkTour(l); msg != "" {
 		return l, &layoutError{tourLine(data), msg}
 	}
+	if l.Background != "" && !contains(backgrounds, l.Background) {
+		return l, &layoutError{rootKeyLine(data, "background"), fmt.Sprintf("background '%s': none, dots, grid or lines", short(l.Background))}
+	}
 	if n := len(encodeLayoutDoc(l)); n >= maxLayoutDoc { // the panel's own test: a body is kept while len < its buffer
 		return l, &layoutError{1, fmt.Sprintf("too big for the panel (%d bytes, at most %d): use fewer cards", n, maxLayoutDoc-1)}
 	}
@@ -709,11 +737,15 @@ type docTab struct {
 
 type docLayout struct {
 	Tour docTour  `json:"tour"`
+	BG   string   `json:"bg,omitempty"` // the background texture; left out for none
 	Tabs []docTab `json:"tabs"`
 }
 
 func layoutDoc(l Layout) docLayout {
 	d := docLayout{Tour: tourDoc(l), Tabs: []docTab{}}
+	if l.Background != "none" {
+		d.BG = l.Background
+	}
 	for _, t := range l.Tabs {
 		dt := docTab{Name: t.Name, Cards: []docCard{}}
 		for _, c := range t.Cards {

@@ -207,6 +207,34 @@ test('toSource keeps the tour block the page was given, minus an empty skip', ()
   assert.deepEqual(Object.keys(out), ['tour', 'tabs']);
 });
 
+test('toSource keeps the background and the photo tour fields; none or no background leaves the key out', () => {
+  const tabs = [{name: 'A', cards: []}];
+  const given = {tour: {on: true, idle_min: 5, clock_s: 60, tab_s: 20, clock: true, skip: ['A'], photos: true, photo_s: 45}, background: 'dots', tabs};
+  const out = m.toSource(given, src);
+  assert.deepEqual(out, given);
+  assert.deepEqual(Object.keys(out), ['tour', 'background', 'tabs'], "layout.json's key order");
+  assert.deepEqual(Object.keys(out.tour), ['on', 'idle_min', 'clock_s', 'tab_s', 'clock', 'skip', 'photos', 'photo_s']);
+  assert.deepEqual(Object.keys(m.toSource({tabs, background: 'grid', tour: {photo_s: 10, photos: false, on: true}}, src).tour), ['on', 'photos', 'photo_s'], 'photos false is kept: it was written');
+  assert.deepEqual(Object.keys(m.toSource({tabs, background: 'lines'}, src)), ['background', 'tabs']);
+  for (const l of [{tabs}, {background: 'none', tabs}, {background: '', tabs}]) assert.equal('background' in m.toSource(l, src), false, JSON.stringify(l.background));
+  assert.deepEqual(m.toSource(out, src), out, 'idempotent');
+  assert.equal(m.fileText(out), [
+    '{',
+    '  "tour": {"on": true, "idle_min": 5, "clock_s": 60, "tab_s": 20, "clock": true, "skip": ["A"], "photos": true, "photo_s": 45},',
+    '  "background": "dots",',
+    '  "tabs": [',
+    '    {',
+    '      "name": "A",',
+    '      "cards": [',
+    '      ]',
+    '    }',
+    '  ]',
+    '}',
+    ''].join('\n'));
+  assert.equal(m.fileText(m.toSource({tabs}, src)).includes('background'), false);
+  assert.deepEqual(src.backgrounds, ['none', 'dots', 'grid', 'lines']);
+});
+
 test('fileText writes one card per line, as layout-default does', () => {
   const text = m.fileText({tour: {tab_s: 30}, tabs: [
     {name: 'A', cards: [{id: 'a', type: 'number', at: [1, 1], size: '1x1', title: 'x, y: "z"', value: {prometheus: 'up{job="a"}'}}]},

@@ -147,6 +147,9 @@ func handLayout(l Layout) []byte {
 	if l.Tour != nil {
 		b.WriteString("  \"tour\": " + oneLine(l.Tour) + ",\n")
 	}
+	if l.Background != "" {
+		b.WriteString("  \"background\": " + oneLine(l.Background) + ",\n")
+	}
 	b.WriteString("  \"tabs\": [\n")
 	for i, t := range l.Tabs {
 		fmt.Fprintf(&b, "    {\n      \"name\": %s,\n      \"cards\": [\n", oneLine(t.Name))

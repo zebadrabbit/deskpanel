@@ -12,6 +12,7 @@ aggregator's `/api/v1/panel` document and sends touch actions back. No API keys 
 | `main/settings.c` | `settings.txt` → `settings_t`, `KEY=value` lines over `secrets.h` (no IDF deps, host-tested by `test/settings_test.c`) |
 | `main/ui.c` | status bar (clock, Wi-Fi, stale), the layout's tabs, bottom tab bar, the idle tour and the clock button. A 500 ms timer try-locks the newest layout and `panel_t` from the net task, rebuilds the tabs when the layout changes and calls each card's `update()` |
 | `main/astro_view.c` | the full-screen astronomical clock: the dial, hands, moon ring and column, drawn over the aggregator's sky picture |
+| `main/photo_view.c` | the full-screen photo of the idle tour's Photos step, with a clock bottom-left (see "Photos and the background texture") |
 | `main/astro.c` | `/api/v1/astro` JSON → fixed-size `astro_t` (host-tested by `test/astro_test.c`) |
 | `main/card_*.c` | one card type each, a `card_type_t` with `create()` / `update()` / `destroy()` (see `card.h`); `card_board.c` is Planka, `card_radar.c` the radar |
 | `main/takeover.c` | the tornado takeover (sticky notice, its OK, the jump to the radar's tab) and the weather alert sheet, whatever the layout holds |
@@ -165,6 +166,22 @@ Three more runs check the board, radar and takeover across layouts, and the firs
   slider drag sends one request on release, the sheet's On / Off, a saved profile toasts its title, an unsaved
   one says to hold it, Save then apply brings the lights back, a refused request puts the tile back with a
   toast, an unconfirmed state is dropped after 10 s, and a light with no state ignores a tap.
+- `--photos` (`build/sim/photos/`): the background textures and the tour's Photos step, with the aggregator's
+  three drawn demo pictures (`deskpanel demo-photo`, into `build/sim/pics/`) served one after the other, each
+  800 ms after it was asked for. Shots: `background-dots.png`, `-grid.png`, `-lines.png` (the Homelab tab with
+  each texture), `photo.png` (the Photos step after the clock), `photo-frame.png` (the plain photo frame: clock
+  off, every tab skipped), `photo-next.png` (its next photo, after the fade through dark) and `photo-none.png`
+  (no photos on the aggregator: the clock on dark). Checks: a texture only changes pixels between the cards,
+  by a little, never the bars or a full-tab card's tab, and `none` is pixel-identical again; a photo is fetched
+  ahead of the tour; the step comes after the clock's 60 s, fades in over it and closes it underneath; a touch
+  closes the photo and presses nothing; each visit shows another photo; after 30 s the tour goes on to the
+  first tab; as the only step the photo fades to dark after 30 s and the next one fades in; with no photos the
+  frame is its clock on dark and asks again every 30 s; with another step and no photo the step is skipped; a
+  refused buffer gives no Photos step; photos off frees the buffer; with two photos the frame alternates; with
+  one it never goes dark and never fetches over three cycles, asks for the count alone after 10 min, and
+  changes again once there are two; with `photo_s` 5 a photo stays 10 s; in a clock-and-photo tour the only
+  photo is kept when its step ends. The stub grants the buffer 700 ms after the layout asks. It also prints what a whole-tab and a
+  one-card redraw cost with each background (PC milliseconds, good for comparing only).
 
 Changed a page? Re-run `sh sim/run.sh` and look at the PNGs before flashing. It catches layout and tap
 problems in seconds: its first run found a tile header that swallowed taps. If a scripted tap can't find
@@ -331,6 +348,68 @@ is copied over when complete; that copy can tear one redraw, and the next one is
   opened by hand) and a layout rebuild all call it.
 
 **The clock button.** The status bar's time is clickable, with a 16 px wider tap area, and opens the view.
+
+## Photos and the background texture
+
+Both are off unless the layout asks: `tour.photos` / `tour.photo_s` and `bg` in the layout document
+(`layout.c`: `tour_photos`, `tour_photo_ms` 5..600 s, default 30; `bg` dots, grid or lines).
+
+**The Photos step** comes right after the clock step and shows one picture full screen (`photo_view.c`) for
+`tour_photo_ms`, with the time (the clock's 72 px font) and the date bottom-left on a dark scrim.
+- With no photo to show (none fetched yet, the aggregator down, or it has none: 404) the step is skipped. Unless
+  it is the only step (the clock off and every tab skipped: the plain photo frame): then it stays up, changes
+  photo every `tour_photo_ms`, and without a photo shows its clock on the dark background.
+- One picture fits in memory, so there is no crossfade: a photo fades to dark (about 600 ms), the next is
+  fetched, and it fades in. The view only asks for another (`net_photo_want()`) once it has stopped drawing the
+  one it had: when the step ends, or in the photo frame after the fade to dark. Without a photo it asks again
+  every 30 s.
+- A photo stays at least 10 s, whatever `photo_s` says (the layout allows 5): the step lasts
+  `max(photo_s, 10 s)`, a photo fetched within the last 10 s is kept when its step ends, and `net.c` never sends
+  two requests to `/api/v1/photo` within 10 s of each other.
+- One photo on the aggregator (its `X-Photos: 1` header, `net_photo_count()`): the picture is never fetched
+  again. It stays up in the photo frame (no fade to dark) and is kept when its step ends in a mixed tour. Every
+  10 min the panel asks for the count alone (`net_photo_probe()`: the headers, no body, the buffer untouched),
+  so a second upload is noticed and the changes start. An aggregator without the header: as if there were many.
+  And whenever the answer names the picture the buffer already holds, its body is not read.
+- The fades change the view's background opacity, the picture's image opacity and the small clock box's
+  opacity together, not the view's own `opa`: that would send all 800x480 through an LVGL layer each frame.
+- Tabs to photo and clock to photo fade in over what is there; once the photo covers the screen it closes the
+  clock underneath and hides the status bar and tabs (as the clock does), so nothing redraws under it. A touch
+  during the tour goes to the tour's catcher: it closes the photo and presses nothing.
+
+**The picture** (`net.c`): `GET /api/v1/photo?not=<the id held>` answers one zlib stream that inflates to
+768,000 bytes (800x480 RGB565), inflated as it arrives straight into one PSRAM buffer.
+- The buffer exists only while the applied layout has photos on (and the tour on). It is refused, with a log
+  line saying why, unless PSRAM has 1250 KB free with 750 KB of it in one piece (so 500 KB stay free beside it:
+  JSON parse trees and the fonts' glyph caches live there too). That room comes from the radar: when the layout
+  saved on the SD card has photos on, `net_start` takes the photo's buffer before the radar's frame buffers, which
+  then keep one fewer (a 4-frame loop). Photos switched on while running find no such room, so the panel restarts
+  itself once (`photos: restarting once to make room for a picture`) and takes it at boot; never twice in a row,
+  and not without an SD card. Refused photos stay off until the
+  layout switches them off and on again. Switching photos off frees it. If the net task is busy with the
+  buffer when a layout turns photos on, it is granted a moment later: `ui.c` follows `net_photo_ready()` on its
+  tick rather than deciding once.
+- The download is read a piece at a time (4 KB), and between pieces the net task serves its request queue, so a
+  light tap or a mark-done doesn't wait behind a picture. 60 s for the whole download; a failed or short one
+  leaves no photo. The net task's stack is 7168 bytes for this (the queue is served one call deeper here).
+- `/sdcard/photo.raw` (via `photo.tmp`, with its id in `photo.id`) is the last photo saved: written in 16 KB
+  pieces with the queue served between, at most every 6 h (as `sky.raw`: a restart only needs some photo, and
+  750 KB per photo would wear the card). After a restart it is the first photo shown. Photos off in the layout
+  removes the three files. A save that fails removes its partial `photo.tmp`.
+- Log lines: `photos: on, 750 KB buffer, PSRAM … KB free`, `photos: off, no room for a picture: …`,
+  `GET /api/v1/photo -> 200 in … ms, … bytes read, … photos` (0 bytes read: the count alone, or the picture it
+  already had), `photo: showing the saved picture`, `photo: not saved to the SD card`. For the memory picture:
+  `photos enabled: internal … KB free, largest … KB, min … KB; PSRAM … KB, largest … KB` when the buffer is
+  granted, and the same line as `photos first shown` the first time a photo is on screen.
+
+**The background texture** (`ui.c`, `bg_make()`): a 32x32 RGB565 tile (2 KB) in the background colour with a
+faint pattern, made when a layout asks for one and tiled by LVGL as each tab's background image: `dots` a 2 px
+dot every 16 px, `grid` lines every 32 px, `lines` a diagonal hatch. A tab that a card fills (board, radar) has
+none. With `none` no style is set and nothing is drawn: every frame is as before.
+- Cost: a card is opaque, so a redraw inside a card (a value, a bar, a graph) starts at the card and never
+  reaches the texture. It is drawn where the tab itself shows: the whole tab in a swipe or a rebuild, and the
+  strip around a card when the card's outline or opacity changes (its rounded corners let the tab through).
+  There it is a straight copy of RGB565 pixels.
 
 ## Offline behaviour
 

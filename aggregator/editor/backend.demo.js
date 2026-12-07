@@ -43,6 +43,12 @@ export async function test(spec) {
   return {error: 'the demo only has readings for the values already on its cards'};
 }
 
+// The three pictures drawn by code. The list is read-only, as on a DEMO=1 server: upload and delete are refused.
+export async function photos() { return {...copy((await load()).photos), dir_ok: true}; }
+export async function photoThumb(id) { return 'data:image/jpeg;base64,' + (await load()).photo_thumbs[id]; }
+export async function photoUpload() { return {ok: false, status: 403, message: 'not in the demo'}; }
+export async function photoDelete() { throw new Error('not in the demo'); }
+
 export async function preview() {
   const d = await load();
   return copy({panel: d.panel, cards: d.cards});

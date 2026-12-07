@@ -43,6 +43,8 @@ rendering the aggregator's demo data. More of them are in [docs/screen.md](docs/
   data from your own GPUs, pools, Prometheus and Home Assistant, and saves `layout.json` for you.
   [Try it on made-up data.](https://zebadrabbit.github.io/deskpanel/editor/)
 - **Try it without a homelab.** `DEMO=1` fills it with lively fake data.
+- **A photo frame when you're away.** Upload your pictures in the editor and the idle tour shows them full
+  screen with a clock ([Photos](docs/photos.md)).
 - **Shows itself off when you're away.** Leave it alone for 5 minutes and it tours its tabs and comes home to
   the clock, so nothing sits on screen all day long to burn in. Your first touch only stops the tour.
 
@@ -126,6 +128,7 @@ Notifications                  ─┘                    POST .../cards/{id}/don
 | [layout.json](docs/layout.md) | Your own tabs by hand: the grid, card types and sizes, taps, limits, the `tour` block. |
 | [Cards](docs/cards.md) | Prometheus, JSON and Home Assistant cards, GPU card slots, what a card's small text means. |
 | [Lights](docs/lights.md) | Home Assistant lights from the panel: tap to toggle, hold for brightness and colour, one-press profiles. |
+| [Photos and the background](docs/photos.md) | A photo frame in the idle tour, with your own pictures. A faint texture behind the cards. |
 | [The screen editor](docs/editor.md) | Laying out tabs in the browser: `EDITOR_TOKEN`, saving, the backup file, the demo. |
 | [How do I…](docs/how-to.md) | Planka boards, notifications from other tools, Claude Code hooks, GPU machines, updates, tokens. |
 | [Troubleshooting](docs/troubleshooting.md) | "When something looks wrong", and where everything lives. |
@@ -144,6 +147,7 @@ It runs every day on its author's desk. Working today:
 - **Your own tabs:** `layout.json` and the browser screen editor; cards for Prometheus, JSON status pages and
   Home Assistant.
 - **Lights:** Home Assistant lights and switches from the panel, with saved profiles.
+- **Photo mode and a background texture:** your pictures in the idle tour; a faint pattern behind the cards.
 - **Notifications** with history, from Alertmanager and Grafana webhooks, ntfy publishers, Claude Code hooks and
   the aggregator's own events.
 - **Idle tour and astronomical clock**, a startup screen, and the last data kept on the SD card across reboots.

@@ -239,8 +239,15 @@ func editorDemo() ([]byte, error) {
 		Sources map[string]any  `json:"sources"`
 		Panel   json.RawMessage `json:"panel"`
 		Cards   json.RawMessage `json:"cards"`
+		// The demo's drawn photos: what GET /api/v1/editor/photos answers, and each one's thumbnail (the JPEG, base64).
+		Photos      map[string]any    `json:"photos"`
+		PhotoThumbs map[string][]byte `json:"photo_thumbs"`
 	}{l, sourcesDoc(slots, demoPromListing(), demoHAListing(dp), []string{"CARD_APP_TOKEN"}),
-		encodePanel(slots), cardsDocWith(parsed, readers{prom: dp, json: dp}, demoHistory(now), newDemoLights())}
+		encodePanel(slots), cardsDocWith(parsed, readers{prom: dp, json: dp}, demoHistory(now), newDemoLights()),
+		map[string]any{"photos": newDemoPhotoStore().list(), "max": maxPhotos, "dir_ok": false}, map[string][]byte{}}
+	for _, p := range demoPhotos() {
+		doc.PhotoThumbs[p.ID] = p.thumb
+	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

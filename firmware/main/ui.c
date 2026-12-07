@@ -15,12 +15,14 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
+#include "misc/cache/instance/lv_image_cache.h" // lv_image_cache_drop (not in lvgl.h)
 #ifdef DESKPANEL_WDT_TEST
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #endif
 #include "net.h"
 #include "notify.h"
+#include "photo_view.h"
 #include "startup.h"
 #include "takeover.h"
 
@@ -255,14 +257,25 @@ static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; 
 // clock goes back to the tab from before the tour (A6). A pop-up, the takeover's jump and a layout rebuild stop it too.
 // The timings, the clock step and the skipped tabs come from the applied layout's "tour" block (lay.tour_*; layout.c
 // has the defaults and limits). tour_on false, or nothing left to show, means no tour.
+//
+// Photos (the layout's tour.photos, with the picture buffer granted: photos_ok): a Photos step right after the clock,
+// the full-screen photo_view, for tour_photo_ms. With no photo to show it is skipped; unless it is the only step (the
+// clock off, every tab skipped: the plain photo frame), where it stays up, changes photo every tour_photo_ms, and
+// without a photo shows its clock on dark.
 static lv_obj_t *catcher;
-static int tour = -1;          // the step on screen: 0 the clock, k the tab k - 1; -1 no tour
+static int tour = -1;          // the step on screen: 0 the clock, k the tab k - 1, STEP_PHOTOS the photo; -1 no tour
 static uint32_t tour_at, home; // when that step began (lv_tick); the tab before the tour
+static bool photos_ok;
+#define PHOTO_MIN_MS 10000 // a photo stays at least 10 s (the layout allows photo_s 5): no fetch more often than that
+#define STEP_PHOTOS (lay.ntabs + 1)
 
 void ui_tour_stop(void)
 {
     tour = -1;
     lv_obj_set_hidden(catcher, true); // (no redraw when it already is)
+    if (photo_view_is_open()) {
+        photo_view_close(false);
+    }
     if (astro_view_is_open()) {
         astro_view_close(false);
     }
@@ -271,23 +284,60 @@ void ui_tour_stop(void)
 static void on_catch(lv_event_t *e)
 {
     lv_indev_wait_release(lv_indev_active()); // the rest of this touch presses nothing either
-    if (astro_view_is_open()) {
-        astro_view_close(true);
+    if (astro_view_is_open() || photo_view_is_open()) {
+        if (photo_view_is_open()) {
+            photo_view_close(true);
+        }
+        if (astro_view_is_open()) {
+            astro_view_close(true);
+        }
         lv_tabview_set_active(tabs, home, LV_ANIM_OFF);
     }
     ui_tour_stop();
 }
 
 // The step after `from` (-1: before the first) that the layout wants shown, wrapping; -1 if none. May return `from`.
+// The order is the clock, the photo, then the tabs.
 static int tour_next(int from)
 {
-    for (int i = 1; i <= lay.ntabs + 1; i++) {
-        int s = (from + i) % (lay.ntabs + 1);
-        if (s ? !((lay.tour_skip >> (s - 1)) & 1) : lay.tour_clock) {
+    int n = lay.ntabs + 2, at = from < 0 ? -1 : from == 0 ? 0 : from == STEP_PHOTOS ? 1 : from + 1;
+    bool others = lay.tour_clock; // a step besides the photo
+    for (int k = 0; k < lay.ntabs; k++) {
+        others |= !((lay.tour_skip >> k) & 1);
+    }
+    for (int i = 1; i <= n; i++) {
+        int p = (at + i) % n, s = p == 0 ? 0 : p == 1 ? STEP_PHOTOS : p - 1;
+        if (s == 0 ? lay.tour_clock : s == STEP_PHOTOS ? photos_ok && (photo_view_has() || !others)
+                                                       : !((lay.tour_skip >> (s - 1)) & 1)) {
             return s;
         }
     }
     return -1;
+}
+
+// Put step `next` on screen (the tour's first, or after step `prev`).
+static void tour_show(int prev, int next)
+{
+    if (next == 0) {
+        if (photo_view_is_open()) { // the clock comes up under the photo, which then fades off it
+            photo_view_close(true);
+            astro_view_open(false);
+        } else {
+            astro_view_open(true);
+        }
+    } else if (next == STEP_PHOTOS) {
+        photo_view_open(true); // over the tabs or the clock (which it closes once it covers it)
+    } else {
+        bool from_view = astro_view_is_open() || photo_view_is_open();
+        if (astro_view_is_open()) {
+            astro_view_close(true); // shows the tabs under the still opaque clock: that tab at once, no slide
+        }
+        if (photo_view_is_open()) {
+            photo_view_close(true);
+        }
+        // Only a step to the next tab over slides; a longer jump or a wrap would blur across the tabs between.
+        lv_tabview_set_active(tabs, (uint32_t)next - 1, !from_view && next == prev + 1 ? LV_ANIM_ON : LV_ANIM_OFF);
+    }
 }
 
 static void tour_tick(void)
@@ -298,53 +348,79 @@ static void tour_tick(void)
             // reads the inactive time.
             lv_display_trigger_activity(lv_display_get_default());
         } else if (lay.ntabs && lay.tour_on && lv_display_get_inactive_time(NULL) >= lay.tour_idle_ms &&
-                   !astro_view_is_open()) {
+                   !astro_view_is_open() && !photo_view_is_open()) {
             int first = tour_next(-1);
             home = lv_tabview_get_tab_active(tabs);
             // No tour when it would change nothing: its only step is the tab already on screen (it would only swallow
             // a touch). A lone step that is another tab still starts: it brings the panel back to that tab.
-            if (first >= 0 && !(first && tour_next(first) == first && (uint32_t)first - 1 == home)) {
+            bool tab = first >= 1 && first <= lay.ntabs;
+            if (first >= 0 && !(tab && tour_next(first) == first && (uint32_t)first - 1 == home)) {
                 tour = first;
                 tour_at = lv_tick_get();
                 lv_obj_set_hidden(catcher, false);
-                if (!tour) {
-                    astro_view_open(true);
-                } else {
-                    lv_tabview_set_active(tabs, (uint32_t)tour - 1, LV_ANIM_OFF);
-                }
+                tour_show(-2, tour); // (-2: no tab slides into the first step)
             }
         }
     } else if (notify_popup_open()) { // a pop-up pauses it: the 5 min start again once it's gone
         ui_tour_stop();
-    } else if (lv_tick_elaps(tour_at) >= (tour ? lay.tour_tab_ms : lay.tour_clock_ms)) {
+    } else if (lv_tick_elaps(tour_at) >= (!tour ? lay.tour_clock_ms : tour == STEP_PHOTOS ? LV_MAX(lay.tour_photo_ms, PHOTO_MIN_MS) : lay.tour_tab_ms)) {
         int next = tour_next(tour);
         tour_at = lv_tick_get();
         if (next < 0) { // (the layout can't change under a running tour, but never trap it)
             ui_tour_stop();
-        } else if (next != tour) { // the only step left stays on
+        } else if (next != tour) {
             int prev = tour;
             tour = next;
-            if (!tour) {
-                astro_view_open(true);
-            } else {
-                bool from_clock = astro_view_is_open();
-                if (from_clock) {
-                    astro_view_close(true); // shows the tabs under the still opaque clock: that tab at once, no slide
-                }
-                // Only a step to the next tab over slides; a longer jump or a wrap would blur across the tabs between.
-                lv_tabview_set_active(tabs, (uint32_t)tour - 1, !from_clock && tour == prev + 1 ? LV_ANIM_ON : LV_ANIM_OFF);
-            }
+            tour_show(prev, next);
+        } else if (tour == STEP_PHOTOS) { // the only step left stays on: the photo frame moves to its next photo
+            photo_view_next();
         }
     }
 }
 
 static void on_clock(lv_event_t *e) { astro_view_open(true); } // a tap on the open clock closes it (astro_view.c)
 
+// The tabs' background texture (the layout's "bg"): a 32x32 tile (800 is 25 of them, so it runs on across a swipe)
+// in the background colour with a pattern one step lighter, made here when a layout asks for one and tiled by LVGL
+// as each tab's background image. RGB565, the panel's own format: a tile is copied, not blended. None: no tile, no
+// style, nothing drawn.
+#define BG_TILE 32
+// The pattern's colour against COL_BG 0x0d1117 (the cards are 0x161b22 with a 0x30363d edge): the less of it there
+// is, the lighter. Chosen from the simulator's screenshots (background-*.png).
+static const uint32_t bg_ink[] = {0, 0x252c37, 0x1a212a, 0x181e27}; // by LAYOUT_BG_*: dots, grid, lines
+static uint16_t bg_px[BG_TILE * BG_TILE];
+static lv_image_dsc_t bg_dsc;
+
+static uint16_t rgb565(uint32_t c) { return (uint16_t)(((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f)); }
+
+static void bg_make(int kind)
+{
+    if (kind < LAYOUT_BG_DOTS || kind > LAYOUT_BG_LINES) {
+        return;
+    }
+    for (int y = 0; y < BG_TILE; y++) {
+        for (int x = 0; x < BG_TILE; x++) {
+            bool ink = kind == LAYOUT_BG_DOTS   ? x % 16 >= 7 && x % 16 <= 8 && y % 16 >= 7 && y % 16 <= 8 // a 2 px dot every 16
+                       : kind == LAYOUT_BG_GRID ? x == 0 || y == 0                                         // lines every 32
+                                                : (x + y) % 16 == 0;                                       // a diagonal hatch
+            bg_px[y * BG_TILE + x] = rgb565(ink ? bg_ink[kind] : COL_BG);
+        }
+    }
+    bg_dsc = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = BG_TILE,
+                                         .h = BG_TILE, .stride = BG_TILE * 2},
+                              .data_size = sizeof bg_px, .data = (const uint8_t *)bg_px};
+    lv_image_cache_drop(&bg_dsc); // the same descriptor, other pixels: nothing cached of the old ones may be drawn
+}
+
 static lv_obj_t *add_tab(const char *name)
 {
     lv_obj_t *tab = lv_tabview_add_tab(tabs, name);
     lv_obj_set_style_pad_all(tab, 0, 0); // cards sit at grid positions; a 4x6 card pads itself
     lv_obj_set_scrollable(tab, false);
+    if (lay.bg) { // the texture is the tab's own background: it moves with the tab in a swipe
+        lv_obj_set_style_bg_image_src(tab, &bg_dsc, 0);
+        lv_obj_set_style_bg_image_tiled(tab, true, 0);
+    }
     return tab;
 }
 
@@ -357,6 +433,9 @@ static void place(lv_obj_t *tab, card_t *c, const layout_card_t *d)
     c->t = card_type(d->type);
     if (c->w == 4 && c->h == 6) {
         c->box = tab; // the whole tab, no grid margin
+        if (lay.bg) {
+            lv_obj_set_style_bg_image_src(tab, NULL, 0); // a full-tab card (board, radar) covers the texture
+        }
     } else {
         c->box = lv_obj_create(tab);
         lv_obj_set_pos(c->box, GRID_X(col - 1), GRID_Y(row - 1));
@@ -399,6 +478,11 @@ static void rebuild(const layout_t *l)
     waiting = NULL;
     if (l) {
         lay = *l;
+        // The photo buffer exists only while the applied layout shows photos; refused (logged in net.c): no Photos step.
+        // (Off takes effect here and now: the buffer may go. On can come true a few ticks later: photos_tick().)
+        photos_ok = net_photo_enable(lay.tour_on && lay.tour_photos);
+        photo_view_enable(photos_ok);
+        bg_make(lay.bg);
     }
     if (!lay.ntabs) {
         waiting = ui_label(add_tab("Homelab"), &lv_font_montserrat_20, COL_DIM); // never a blank screen
@@ -420,6 +504,19 @@ static void rebuild(const layout_t *l)
         update_cards();
     }
     value_cards(); // the last cards document (none yet: every general card says "—")
+}
+
+// The photo buffer may only settle after the layout was applied (the net task was busy with it): follow it.
+static void photos_tick(void)
+{
+    bool ok = lay.tour_on && lay.tour_photos && net_photo_ready();
+    if (ok != photos_ok) {
+        if (!ok) {
+            ui_tour_stop(); // (the buffer went without a layout change: it can't, but never draw a freed picture)
+        }
+        photos_ok = ok;
+        photo_view_enable(ok);
+    }
 }
 
 static void tick(lv_timer_t *t)
@@ -514,6 +611,8 @@ static void tick(lv_timer_t *t)
         ui_text(rssi_lbl, ns.state == NET_CONNECTING ? "joining" : "off");
     }
     astro_view_tick(); // even while it's hidden: the sky buffer hand-off needs a take every tick
+    photos_tick();
+    photo_view_tick();
     tour_tick();
     startup_tick(lay.ntabs > 0);
 }
@@ -585,6 +684,7 @@ void ui_init(lv_display_t *disp)
     rebuild(NULL); // the waiting tab, until the first layout
     takeover_init(); // the tornado notice and its timer, whatever the layout holds
     astro_view_init(scr); // after the bar and the tabs, so it covers them (A7)
+    photo_view_init(scr); // over the clock too: the tour goes from one to the other
     startup_init(scr);    // last: the startup screen covers all of it until there's a layout
 
     tick(NULL);

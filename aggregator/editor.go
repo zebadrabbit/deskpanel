@@ -53,6 +53,7 @@ type editor struct {
 	panel, cards func() []byte   // the /api/v1/panel and /api/v1/cards documents
 	now          func() time.Time
 	budget       time.Duration // how long sources and Test wait for Prometheus and Home Assistant
+	photos       *photoStore   // the photo frame's pictures (one with no folder until serve() gives the real one)
 
 	srcMu   sync.Mutex // one sources build at a time; guards the cache
 	srcAt   time.Time
@@ -62,11 +63,15 @@ type editor struct {
 }
 
 func newEditor(s *layoutStore) *editor {
-	return &editor{path: s.path, store: s, wait: sleepCtx, guess: make(chan struct{}, 1), rename: os.Rename, chown: os.Chown, write: writeSynced, environ: os.Environ, now: time.Now, budget: 4 * time.Second}
+	return &editor{path: s.path, store: s, wait: sleepCtx, guess: make(chan struct{}, 1), rename: os.Rename, chown: os.Chown, write: writeSynced, environ: os.Environ, now: time.Now, budget: 4 * time.Second, photos: newPhotoStore("")}
 }
 
-func writeSynced(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+func writeSynced(path string, data []byte) error { return writeSyncedMode(path, data, 0o644) }
+
+// writeSyncedMode writes data to path, created with mode, and fsyncs it: after a rename over the real name a power
+// cut leaves the old file or the whole new one, never an empty one.
+func writeSyncedMode(path string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
@@ -131,6 +136,10 @@ func addEditorRoutes(mux *http.ServeMux, token string, e *editor) {
 	mux.HandleFunc("GET /api/v1/editor/sources", e.auth(token, e.sources))
 	mux.HandleFunc("POST /api/v1/editor/test", e.auth(token, e.testValue))
 	mux.HandleFunc("GET /api/v1/editor/preview", e.auth(token, e.preview))
+	mux.HandleFunc("GET /api/v1/editor/photos", e.auth(token, e.photoList))
+	mux.HandleFunc("POST /api/v1/editor/photos", e.auth(token, e.photoUpload))
+	mux.HandleFunc("GET /api/v1/editor/photos/{id}/thumb", e.auth(token, e.photoThumb))
+	mux.HandleFunc("DELETE /api/v1/editor/photos/{id}", e.auth(token, e.photoDelete))
 }
 
 const (
@@ -183,16 +192,17 @@ func sourcesDoc(slots []*slot, pl promListing, hl haListing, cardEnv []string) m
 		"slots": map[string]any{"gauge": gaugeSlots, "line1": line1Slots, "as": asSlots, "line2": line2Slots,
 			"no_bar": noBarSlots, "default": gpuSlots{Gauge: slotDefault.Gauge, // in layout.json's form
 				Line1: &slotLine{Value: slotDefault.Line1, As: slotDefault.As}, Line2: slotDefault.Line2}},
-		"tour":       tourDefault,
-		"taps":       tapNames,
-		"units":      formatUnits,
-		"dots":       dotsSrcs,
-		"colors":     lightColors, // a light's fixed colours: name, needs (the capability bit), swatch
-		"gpus":       gpus,
-		"pools":      pools,
-		"prometheus": pl,
-		"ha":         hl,
-		"card_env":   cardEnv,
+		"tour":        tourDefault, // with the photo step's defaults and photo_s's limits
+		"backgrounds": backgrounds, // the default first
+		"taps":        tapNames,
+		"units":       formatUnits,
+		"dots":        dotsSrcs,
+		"colors":      lightColors, // a light's fixed colours: name, needs (the capability bit), swatch
+		"gpus":        gpus,
+		"pools":       pools,
+		"prometheus":  pl,
+		"ha":          hl,
+		"card_env":    cardEnv,
 	}
 }
 

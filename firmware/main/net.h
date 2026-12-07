@@ -116,5 +116,27 @@ int net_astro_status(void);
 // take after boot returns the picture saved on the SD card, if there is one. Never blocks.
 bool net_sky_take(const uint16_t **px, long long *t, uint32_t *seen);
 
+// The photo for the tour: 800x480 little-endian RGB565 in *px, its id in id[13]. Returns true when it is a new one
+// since *seen (and updates *seen). *px stays valid until net_photo_want() is called again. Never blocks.
+bool net_photo_take(const uint16_t **px, char id[13], uint32_t *seen);
+// Ask the net task to fetch another photo into the buffer (the UI must not be showing it). No-op while one is
+// being fetched. Never blocks.
+void net_photo_want(void);
+// 200 ok, 404 no photos on the aggregator, -1 unreachable, 0 not asked yet.
+int net_photo_status(void);
+// How many photos the aggregator has, from its X-Photos header on the last answer: 1 means asking again would bring
+// the same picture. 0 none (404), -1 unknown (not asked yet, or an older aggregator without the header).
+int net_photo_count(void);
+// Ask the net task how many photos there are now, without fetching one: the buffer is not touched, so the UI may
+// be showing it. Never blocks. (No request to /api/v1/photo, this or net_photo_want's, follows another within 10 s.)
+void net_photo_probe(void);
+// The buffer is there (photos on in the applied layout, and granted). After net_photo_enable(true) it can turn
+// true a moment later, when the net task was busy with the buffer; a refused buffer never does.
+bool net_photo_ready(void);
+// Allocate or free the photo buffer (called when a layout is applied). False if it can't be had with 150 KB left.
+// The first take after switching on returns the photo saved on the SD card, if there is one (photo.raw, rewritten
+// at most every 6 h); switching off removes it.
+bool net_photo_enable(bool on);
+
 // Milliseconds since the last good /api/v1/astro poll (200 or 304), or -1 before the first one.
 int64_t net_astro_age_ms(void);

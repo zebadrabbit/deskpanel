@@ -913,7 +913,7 @@ func servedTour(t *testing.T, src string) string {
 }
 
 func TestTourDefaults(t *testing.T) {
-	want := `{"on":true,"idle_s":300,"clock_s":60,"tab_s":20,"clock":true,"skip":[]}`
+	want := `{"on":true,"idle_s":300,"clock_s":60,"tab_s":20,"clock":true,"skip":[],"photos":false,"photo_s":30}`
 	if got := servedTour(t, tourLayout("")); got != want {
 		t.Errorf("no block: %s", got)
 	}
@@ -924,7 +924,7 @@ func TestTourDefaults(t *testing.T) {
 
 func TestTourParsed(t *testing.T) {
 	got := servedTour(t, tourLayout(`{"idle_min":2,"tab_s":30,"skip":["Planka"]}`))
-	if want := `{"on":true,"idle_s":120,"clock_s":60,"tab_s":30,"clock":true,"skip":[1]}`; got != want {
+	if want := `{"on":true,"idle_s":120,"clock_s":60,"tab_s":30,"clock":true,"skip":[1],"photos":false,"photo_s":30}`; got != want {
 		t.Errorf("got %s", got)
 	}
 }
