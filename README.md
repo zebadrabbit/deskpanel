@@ -25,6 +25,8 @@ rendering the aggregator's demo data. More of them are in [docs/screen.md](docs/
 - **A weather radar** loop with the current conditions and National Weather Service alerts (US only). A
   tornado warning for your spot takes over the screen.
 - **An astronomical clock**: the real sky over your spot, the sun and the moon, on a 24-hour dial.
+- **A World of Warcraft: Forever page**, if you play: session gold, gold per hour and what the loot in your bags
+  is worth on the auction house, read off the game's screen by a display-only bridge ([the WoW page](wow/README.md)).
 - **Speaks what you already run.** Notifications from Alertmanager and Grafana webhooks and ntfy-compatible
   publishing, so Uptime Kuma, scripts and CI can point at it unchanged. Data from TrueNAS, `nvidia-smi`,
   Tailscale, HTTP health checks and Planka, plus cards for any Prometheus number, an app's JSON status page or

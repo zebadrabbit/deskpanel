@@ -11,7 +11,7 @@
 // settings.txt: Wi-Fi off, no data, no layout; it checks for the set-up note. --lights serves lights-demo.json with a
 // fake Home Assistant behind the light and profile cards, and checks their taps, sheets and roll-back.
 // --photos walks the background textures and the tour's Photos step, fed by `deskpanel demo-photo`.
-//   deskpanel-sim [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos] <panel.json> <layouts dir> <outdir> [<weather dir>]
+//   deskpanel-sim [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos | --wow] <panel.json> <layouts dir> <outdir> [<weather dir>]
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -344,6 +344,41 @@ bool net_act_result(net_act_t *out)
     memmove(acts, acts + 1, (size_t)--nacts * sizeof acts[0]);
     return true;
 }
+
+// WoW: sim/wow.json, a GET /api/v1/wow answer. wow_st is what the route answers, wow_age the milliseconds since its
+// last good poll; wow_wanted is what the page last told the net task (true only while its tab is on screen).
+static wow_t wow_doc;
+static uint32_t wow_seq;
+static int wow_st = 200;
+static int64_t wow_age = 300;
+static bool wow_wanted;
+
+static void load_wow(void)
+{
+    static char json[8192];
+    size_t n = slurp_in("sim", "wow.json", json, sizeof json);
+    if (!wow_parse(json, n, &wow_doc)) {
+        fprintf(stderr, "sim: can't read sim/wow.json\n");
+        exit(1);
+    }
+    wow_seq++;
+}
+
+void net_wow_want(int every_ms) { wow_wanted = every_ms > 0 && every_ms <= 1000; } // (slower: off screen)
+
+bool net_wow_take(wow_t *out, uint32_t *seen)
+{
+    if (*seen == wow_seq) {
+        return false;
+    }
+    *out = wow_doc;
+    *seen = wow_seq;
+    return true;
+}
+
+int net_wow_status(void) { return wow_st; }
+
+int64_t net_wow_age_ms(void) { return wow_age; }
 
 // Astro: `deskpanel demo-astro` output in build/sim/astro (cwd is firmware/), skies inflated by sim/run.sh.
 // load_astro("night" or "day") serves astro-<name>.json and sky-<name>.raw (change astro_doc and bump astro_seq to
@@ -3037,18 +3072,147 @@ static int startup_walk(void)
     return find(scr, "Loading your layout…", false) ? fail("startup: still up with a layout on screen") : 0;
 }
 
+// The WoW page: live, in combat with the bags nearly full, offline, and its feed asked for only while on screen.
+static int wow(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    tap("OK"); // the newest note's pop-up
+    run(500);
+    shot("wow");
+    const char *want[] = {"48", "Tanaris", "\xc2\xb7 Steamwheedle Port", "mounted", "XP \xc2\xb7 9%", "13.3k / 135.1k", "rested 7058",
+                          "1:24:10", "+14g 20s", "10g 05s/hr", "6g 31s", "Thick Leather", "46", "6s 95c", "3g 19s", "+31", "22",
+                          "0.7", "and 6 more kinds", "21 / 56 free", "9g 31s", "66g 75s", "89%"};
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        if (!find(scr, want[i], false)) {
+            fprintf(stderr, "sim: the WoW page doesn't show \"%s\"\n", want[i]);
+            return 1;
+        }
+    }
+    if (!find(scr, "prices as of ", true) || find(scr, "WoW offline", true) || !wow_wanted) {
+        return fail("the WoW page: no price time, or offline with fresh data, or its feed isn't asked for");
+    }
+    lv_obj_t *item9 = find(scr, "Firefin Snapper", false); // the document's ninth row: only eight fit
+    if (item9 && lv_obj_is_visible(item9)) {
+        return fail("the WoW page shows a ninth item row");
+    }
+    wow_doc.flying = true; // a flight path counts as mounted too: the pill says which
+    wow_seq++;
+    run(500);
+    if (!find(scr, "flying", false)) {
+        return fail("on a flight path the pill doesn't say flying");
+    }
+    wow_doc.flying = false;
+    wow_doc.combat = true;
+    wow_doc.mounted = false;
+    wow_doc.bag_free = 3;
+    wow_doc.durability = 15;
+    wow_doc.gold = -1250;
+    wow_doc.items[1].price = wow_doc.items[1].value = WOW_NONE;
+    wow_seq++;
+    run(500);
+    shot("wow-combat");
+    lv_obj_t *bags = find(scr, "3 / 56 free", false);
+    if (!find(scr, "in combat", false) || !bags || !find(scr, "-12s 50c", false) ||
+        !lv_color_eq(lv_obj_get_style_text_color(bags, 0), lv_color_hex(COL_WARN))) {
+        return fail("the WoW page in combat: no pill, no loss, or 3 free bag slots aren't amber");
+    }
+    ui_show_tab("Other");
+    run(1000);
+    if (wow_wanted) {
+        return fail("the WoW feed is still asked for with another tab on screen");
+    }
+    wow_age = 60000; // the bridge went quiet while the tab was away
+    ui_show_tab("WoW");
+    run(1000);
+    if (!wow_wanted || find(scr, "WoW offline", true)) {
+        return fail("back on the WoW tab: the feed isn't asked for, or \"offline\" shows before the first answer could come");
+    }
+    run(3000);
+    shot("wow-offline");
+    if (!find(scr, "WoW offline", true)) {
+        return fail("no \"WoW offline\" after 5 s without data");
+    }
+    wow_age = 300;
+    run(500);
+    if (find(scr, "WoW offline", true)) {
+        return fail("\"WoW offline\" stays with fresh data");
+    }
+
+    // /dpl auto (the document's "sticky"): left alone, the panel goes to the WoW tab and no tour starts.
+    lv_obj_t *tv = find_class(scr, &lv_tabview_class);
+    wow_doc.sticky = true;
+    wow_seq++;
+    ui_show_tab("Other");
+    for (int i = 0; i < 2; i++) { // at the idle time, and long after
+        jump(IDLE_MS + 15000 - (i ? 0 : lv_display_get_inactive_time(NULL)));
+        run(2000);
+        if (touring() || astro_view_is_open() || lv_tabview_get_tab_active(tv) != 0) {
+            return fail("/dpl auto: the idle panel isn't on the WoW tab, or the tour started");
+        }
+    }
+    // The game goes away: the tour starts, and the WoW tab isn't one of its steps.
+    wow_age = 60000;
+    bool other = false, on_wow = false;
+    for (int i = 0; i < 60; i++) {
+        run(5000);
+        bool tab_step = touring() && !astro_view_is_open() && !photo_view_is_open();
+        other |= tab_step && lv_tabview_get_tab_active(tv) == 1;
+        on_wow |= tab_step && lv_tabview_get_tab_active(tv) == 0;
+    }
+    if (!other || on_wow) {
+        return fail("WoW offline: the tour didn't run, or it showed the WoW tab");
+    }
+    // Back, without auto: the tour goes on and shows the WoW tab again.
+    wow_age = 300;
+    wow_doc.sticky = false;
+    wow_seq++;
+    for (int i = 0; i < 60 && !on_wow; i++) {
+        run(5000);
+        on_wow = touring() && !astro_view_is_open() && !photo_view_is_open() && lv_tabview_get_tab_active(tv) == 0;
+    }
+    if (!on_wow) {
+        return fail("WoW online without auto: the tour doesn't show the WoW tab");
+    }
+    // /dpl auto typed while the tour runs: it ends on the WoW tab.
+    wow_doc.sticky = true;
+    wow_seq++;
+    for (int i = 0; i < 20; i++) { // through the clock and the other tab, to wherever the tour was
+        run(5000);
+    }
+    if (touring() || astro_view_is_open() || lv_tabview_get_tab_active(tv) != 0) {
+        return fail("/dpl auto during the tour: it didn't end on the WoW tab");
+    }
+    // A tornado warning breaks the lock: the panel behaves as without auto (here, the tour) until it is over.
+    load_weather("warning.json");
+    run(1000);
+    tap("OK"); // the takeover's notice
+    run(500);
+    ui_show_tab("Other");
+    jump(IDLE_MS + 15000);
+    run(2000);
+    if (!takeover_active() || !touring()) {
+        return fail("/dpl auto holds the panel during a tornado warning");
+    }
+    load_weather("weather.json");
+    run(15000);
+    if (touring() || lv_tabview_get_tab_active(tv) != 0) {
+        return fail("/dpl auto doesn't take the panel back after the warning");
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 && !strncmp(argv[1], "--", 2) ? argv[1] : "";
     bool walk_layouts = !strcmp(mode, "--layouts"), rebuilt = !strcmp(mode, "--rebuilt"),
          noradar = !strcmp(mode, "--no-radar"), nowifi = !strcmp(mode, "--no-wifi"), startup = !strcmp(mode, "--startup"),
-         lamps_walk = !strcmp(mode, "--lights"), photos_walk = !strcmp(mode, "--photos");
+         lamps_walk = !strcmp(mode, "--lights"), photos_walk = !strcmp(mode, "--photos"), wow_walk = !strcmp(mode, "--wow");
     argc -= mode[0] != 0;
     argv += mode[0] != 0;
     clock_back = rebuilt;
     startup_off = !startup && !nowifi; // the other walk-throughs start where the startup screen has gone
-    if ((argc != 4 && argc != 5) || (mode[0] && !walk_layouts && !rebuilt && !noradar && !nowifi && !startup && !lamps_walk && !photos_walk)) {
-        fprintf(stderr, "usage: %s [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos] <panel.json> <layouts dir> <outdir> [<weather dir>]\n",
+    if ((argc != 4 && argc != 5) || (mode[0] && !walk_layouts && !rebuilt && !noradar && !nowifi && !startup && !lamps_walk && !photos_walk && !wow_walk)) {
+        fprintf(stderr, "usage: %s [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos | --wow] <panel.json> <layouts dir> <outdir> [<weather dir>]\n",
                 argv[0]);
         return 2;
     }
@@ -3068,7 +3232,7 @@ int main(int argc, char **argv)
     }
     wifi_unset = nowifi;
     if (!walk_layouts && !nowifi && !startup) {
-        load_layout(noradar ? "noradar.json" : lamps_walk ? "lights-demo.json" : "default.json"); // as if the aggregator answered at once
+        load_layout(noradar ? "noradar.json" : lamps_walk ? "lights-demo.json" : wow_walk ? "wow-demo.json" : "default.json"); // as if the aggregator answered at once
     }
     if (startup) {
         wifi_state = NET_OFF;
@@ -3077,6 +3241,9 @@ int main(int argc, char **argv)
 
     load_cards("cards.json");
     load_astro("night");
+    if (wow_walk) {
+        load_wow();
+    }
 
     lv_init();
     lv_tick_set_cb(tick);
@@ -3114,6 +3281,9 @@ int main(int argc, char **argv)
     }
     if (photos_walk) {
         return photos();
+    }
+    if (wow_walk) {
+        return wow();
     }
     if (nowifi) {
         shot("first-boot");

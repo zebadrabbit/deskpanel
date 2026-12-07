@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: DeskpanelLink
+## Notes: Draws a small strip of coloured blocks that a desk display reads. Display only: it sends nothing and automates nothing. /dpl for commands.
+## Version: 1
+## SavedVariables: DeskpanelLinkDB
+
+DeskpanelLink.lua

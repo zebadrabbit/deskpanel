@@ -364,6 +364,7 @@ var cardSizes = map[string][]string{
 	"status":     {"1x1", "2x1"},
 	"light":      {"1x1", "1x2", "2x1", "2x2"},
 	"profile":    {"1x1", "2x1"},
+	"wow":        {"4x6"}, // World of Warcraft farming stats, from the bridge (wow.go)
 }
 
 var (
@@ -371,7 +372,7 @@ var (
 	typeSrc     = map[string]string{"gpu": "gpu", "pool": "pool", "dots": "dots"}
 	dotsSrcs    = []string{"tailscale", "services", "both"} // a dots card's src; none is both
 	tapNames    = []string{"notifications", "alert-details", "none"}
-	ownTapTypes = []string{"board", "radar", "light", "profile"} // cards with their own touch handling: no tap
+	ownTapTypes = []string{"board", "radar", "light", "profile", "wow"} // cards with their own touch handling: no tap
 )
 
 const maxUnitLen = 8
@@ -1121,6 +1122,10 @@ func demoGeneralLayouts(def Layout) map[string]Layout {
 
 	return map[string]Layout{
 		"lights-demo":   lightsDemo,
+		"wow-demo": {Tabs: []Tab{
+			{Name: "WoW", Cards: []Card{{ID: "wow", Type: "wow", At: [2]int{1, 1}, Size: "4x6"}}},
+			{Name: "Other", Cards: []Card{{ID: "other", Type: "nas-alerts", At: [2]int{1, 1}, Size: "1x2"}}},
+		}},
 		"ha-demo":       haDemo,
 		"json-demo":     jsonDemo,
 		"server":        {Tabs: append(slices.Clone(def.Tabs), server)},

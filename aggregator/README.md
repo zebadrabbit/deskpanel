@@ -128,6 +128,7 @@ Custom App → Install via YAML, or the `midclt` line in the file). The NVIDIA r
 | Variable | |
 |----------|-|
 | `PANEL_TOKEN` | bearer token the device sends. `openssl rand -hex 24` |
+| `WOW_TOKEN` | bearer token the WoW bridge posts with (`POST /api/v1/wow`; the panel reads it back from `GET /api/v1/wow` with `PANEL_TOKEN`). Empty = the WoW page's input is off. See [the WoW page](../wow/README.md) |
 | `NOTIFY_TOKEN` | bearer token for senders of panel notifications (`POST /api/v1/notify`). Separate so a notifier can't mark cards done. Empty = notifications off |
 | `EDITOR_TOKEN` | password for the screen editor at `/editor/`. At least 12 characters and different from `PANEL_TOKEN` and `NOTIFY_TOKEN`, or the editor stays off (`openssl rand -hex 16`). Empty = off |
 | `LISTEN` | `<LAN address>:8088`. Bind the LAN address, not `:8088`, to keep the API off the tailnet |

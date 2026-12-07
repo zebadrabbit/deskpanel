@@ -204,7 +204,7 @@ const card_type_t *card_type(const char *type)
 {
     static const card_type_t *const types[] = {&card_gpu, &card_pool, &card_alerts, &card_dots, &card_board,
                                                &card_radar, &card_number, &card_gauge, &card_bars, &card_status,
-                                               &card_graph, &card_light, &card_profile};
+                                               &card_graph, &card_light, &card_profile, &card_wow};
     for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
         if (!strcmp(types[i]->type, type)) {
             return types[i];
@@ -296,10 +296,24 @@ static void on_catch(lv_event_t *e)
     ui_tour_stop();
 }
 
+// The tab with the WoW page, or -1.
+static int wow_tab(void)
+{
+    for (int k = 0; k < lay.ntabs; k++) {
+        for (int i = 0; i < lay.tabs[k].ncards; i++) {
+            if (!strcmp(lay.tabs[k].cards[i].type, "wow")) {
+                return k;
+            }
+        }
+    }
+    return -1;
+}
+
 // The step after `from` (-1: before the first) that the layout wants shown, wrapping; -1 if none. May return `from`.
-// The order is the clock, the photo, then the tabs.
+// The order is the clock, the photo, then the tabs. The WoW page's tab is a step only while the game is running.
 static int tour_next(int from)
 {
+    int dead_tab = card_wow_online() ? -1 : wow_tab();
     int n = lay.ntabs + 2, at = from < 0 ? -1 : from == 0 ? 0 : from == STEP_PHOTOS ? 1 : from + 1;
     bool others = lay.tour_clock; // a step besides the photo
     for (int k = 0; k < lay.ntabs; k++) {
@@ -308,7 +322,7 @@ static int tour_next(int from)
     for (int i = 1; i <= n; i++) {
         int p = (at + i) % n, s = p == 0 ? 0 : p == 1 ? STEP_PHOTOS : p - 1;
         if (s == 0 ? lay.tour_clock : s == STEP_PHOTOS ? photos_ok && (photo_view_has() || !others)
-                                                       : !((lay.tour_skip >> (s - 1)) & 1)) {
+                                                       : !((lay.tour_skip >> (s - 1)) & 1) && s - 1 != dead_tab) {
             return s;
         }
     }
@@ -342,6 +356,9 @@ static void tour_show(int prev, int next)
 
 static void tour_tick(void)
 {
+    // /dpl auto in the game: no tour while it runs; left alone, the panel goes to the WoW page and stays.
+    // Not during a tornado warning: the takeover's jump to the radar wins, and the panel behaves as without auto.
+    int stick = card_wow_sticky() && !takeover_active() ? wow_tab() : -1;
     if (tour < 0) {
         if (ui_sheet_is_open() || notify_popup_open() || takeover_notice_open()) {
             // The 5 min don't count while one is up (answered or not): they start when it goes. Nothing else
@@ -349,6 +366,12 @@ static void tour_tick(void)
             lv_display_trigger_activity(lv_display_get_default());
         } else if (lay.ntabs && lay.tour_on && lv_display_get_inactive_time(NULL) >= lay.tour_idle_ms &&
                    !astro_view_is_open() && !photo_view_is_open()) {
+            if (stick >= 0) {
+                if (lv_tabview_get_tab_active(tabs) != (uint32_t)stick) {
+                    lv_tabview_set_active(tabs, (uint32_t)stick, LV_ANIM_OFF);
+                }
+                return;
+            }
             int first = tour_next(-1);
             home = lv_tabview_get_tab_active(tabs);
             // No tour when it would change nothing: its only step is the tab already on screen (it would only swallow
@@ -363,6 +386,9 @@ static void tour_tick(void)
         }
     } else if (notify_popup_open()) { // a pop-up pauses it: the 5 min start again once it's gone
         ui_tour_stop();
+    } else if (stick >= 0) {
+        ui_tour_stop();
+        lv_tabview_set_active(tabs, (uint32_t)stick, LV_ANIM_OFF);
     } else if (lv_tick_elaps(tour_at) >= (!tour ? lay.tour_clock_ms : tour == STEP_PHOTOS ? LV_MAX(lay.tour_photo_ms, PHOTO_MIN_MS) : lay.tour_tab_ms)) {
         int next = tour_next(tour);
         tour_at = lv_tick_get();

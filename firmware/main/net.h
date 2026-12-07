@@ -11,6 +11,7 @@
 #include "layout.h"
 #include "panel.h"
 #include "weather.h"
+#include "wow.h"
 
 typedef enum { NET_OFF, NET_CONNECTING, NET_UP } net_state_t;
 
@@ -140,3 +141,15 @@ bool net_photo_enable(bool on);
 
 // Milliseconds since the last good /api/v1/astro poll (200 or 304), or -1 before the first one.
 int64_t net_astro_age_ms(void);
+
+// The WoW page's feed (/api/v1/wow), polled every every_ms (0: not at all): the page asks for once a second while
+// its tab is on screen and slowly otherwise. Never blocks.
+void net_wow_want(int every_ms);
+// Copy the newest document into *out if it's newer than *seen. Same contract as net_panel_take; nothing is kept on
+// the SD card (a live feed: silence is how "offline" shows).
+bool net_wow_take(wow_t *out, uint32_t *seen);
+// The last GET /api/v1/wow status: 200 ok, 404 not set up on the aggregator (or nothing posted yet), 500 unreadable,
+// -1 unreachable, 0 not polled yet.
+int net_wow_status(void);
+// Milliseconds since the last good poll, or -1 before the first one. Add the document's own age_ms for its real age.
+int64_t net_wow_age_ms(void);

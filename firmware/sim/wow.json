@@ -1,0 +1,16 @@
+{"age_ms": 380, "wow": {"level": 48, "zone": "Tanaris", "subzone": "Steamwheedle Port", "combat": false, "dead": false,
+ "resting": false, "mounted": true, "xp": 13329, "xp_max": 135100, "rested": 7058, "money": 667500, "bag_free": 21,
+ "bag_total": 56, "durability": 89, "last_update": 1795032000,
+ "session": {"seconds": 5050, "paused": false, "gold": 142000, "gold_per_hour": 100500},
+ "items": [
+  {"id": 4304, "name": "Thick Leather", "bag": 46, "looted": 31, "per_hour": 22.1, "price": 695, "value": 31970},
+  {"id": 13926, "name": "Golden Pearl", "bag": 2, "looted": 1, "per_hour": 0.7, "price": 11332, "value": 22664},
+  {"id": 8154, "name": "Scorpid Scale", "bag": 9, "looted": 9, "per_hour": 6.4, "price": 2000, "value": 18000},
+  {"id": 7971, "name": "Black Pearl", "bag": 2, "looted": 2, "per_hour": 1.4, "price": 1496, "value": 2992},
+  {"id": 7974, "name": "Zesty Clam Meat", "bag": 12, "looted": 5, "per_hour": 3.6, "price": 245, "value": 2940},
+  {"id": 13755, "name": "Raw Winter Squid", "bag": 12, "looted": 12, "per_hour": 8.6, "price": 198, "value": 2376},
+  {"id": 4603, "name": "Raw Spotted Yellowtail", "bag": 22, "looted": 22, "per_hour": 15.7, "price": 85, "value": 1870},
+  {"id": 13422, "name": "Stonescale Eel", "bag": 1, "looted": 1, "per_hour": 0.7, "price": 1750, "value": 1750},
+  {"id": 6359, "name": "Firefin Snapper", "bag": 12, "looted": 0, "per_hour": 0.0, "price": 120, "value": 1440},
+  {"id": 3820, "name": "Stranglekelp", "bag": 2, "looted": 0, "per_hour": 0.0, "price": 600, "value": 1200}],
+ "more_items": 4, "bag_value": 93100, "loot_value": 63100, "loot_value_per_hour": 43000, "prices_as_of": 1795031280}}

@@ -357,6 +357,7 @@ func serve() {
 	}))
 	addCardsRoute(mux, token, cardsBody)
 	addLightRoutes(mux, token, lt)
+	addWowRoutes(mux, token, os.Getenv("WOW_TOKEN"), newWowFeed())
 	mux.HandleFunc("POST /api/v1/planka/cards/{id}/done", auth(token, func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if tasks == nil {

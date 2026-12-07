@@ -80,6 +80,7 @@
 #define SD_PHOTO       SD_MOUNT "/photo.raw"    // the last photo saved, raw
 #define SD_PHOTO_TMP   SD_MOUNT "/photo.tmp"    // written whole, then renamed over SD_PHOTO
 #define SD_PHOTO_ID    SD_MOUNT "/photo.id"     // its id, 12 hex characters and a NUL
+#define WO_POLL_MS    1000                   // WoW poll interval, while its page is on screen
 #define AX_POLL_MS    60000                  // astro poll interval
 #define AX_NOLOC_MS   (10 * 60000)            // ... when the aggregator has no location (404)
 
@@ -188,6 +189,16 @@ static int ax_status;
 static int64_t ax_saved_us = -1, ax_fetched_us = -1;
 static int64_t sky_saved_us = -1; // sky.raw is rewritten at most every SKY_SAVE_US; -1 = not since boot
 static bool ax_dirty; // ax_body holds a document not yet on the card
+
+// WoW handoff, as the astro one: panel_mutex guards wo_shared/wo_seq. No ETag and no SD copy: a live feed.
+EXT_RAM_BSS_ATTR static wow_t wo_parsed, wo_shared;
+EXT_RAM_BSS_ATTR static char wo_body[6 * 1024]; // the aggregator caps the document at 4096 bytes
+static body_t ob = {.buf = wo_body, .cap = sizeof wo_body};
+static uint32_t wo_seq;
+static int wo_status;
+static int64_t wo_fetched_us = -1, wo_polled_us;
+static int wo_back_ms; // 0, or how long to stay away after a failed poll
+static volatile int wo_want; // poll interval in ms, 0 off; // the UI writes it (net_wow_want), the net task reads it
 
 // Sky pictures (A5): two PSRAM buffers, or one if the second wouldn't fit. sky_front is the complete picture the UI
 // may draw; a download goes into the other buffer and swaps in only when complete. These are under wx_mutex
@@ -330,6 +341,38 @@ int net_astro_status(void)
 {
     taskENTER_CRITICAL(&lock);
     int s = ax_status;
+    taskEXIT_CRITICAL(&lock);
+    return s;
+}
+
+void net_wow_want(int every_ms) { wo_want = every_ms; }
+
+bool net_wow_take(wow_t *out, uint32_t *seen)
+{
+    if (!panel_mutex || xSemaphoreTake(panel_mutex, 0) != pdTRUE) {
+        return false;
+    }
+    bool fresh = wo_seq != *seen;
+    if (fresh) {
+        *out = wo_shared;
+        *seen = wo_seq;
+    }
+    xSemaphoreGive(panel_mutex);
+    return fresh;
+}
+
+int64_t net_wow_age_ms(void)
+{
+    taskENTER_CRITICAL(&lock);
+    int64_t t = wo_fetched_us;
+    taskEXIT_CRITICAL(&lock);
+    return t >= 0 ? (esp_timer_get_time() - t) / 1000 : -1;
+}
+
+int net_wow_status(void)
+{
+    taskENTER_CRITICAL(&lock);
+    int s = wo_status;
     taskEXIT_CRITICAL(&lock);
     return s;
 }
@@ -1172,6 +1215,40 @@ static bool poll_astro(esp_http_client_handle_t c)
     return true;
 }
 
+// One GET /api/v1/wow when the page wants it and it's due (at the page's interval; 30 s apart while the aggregator
+// answers 404, backing off when it's unreachable). Called between a pass's requests and while the task waits, so
+// the page stays live whatever else is being fetched.
+static void wow_tick(esp_http_client_handle_t c, bool up)
+{
+    int every = wo_want;
+    if (!up || !every || esp_timer_get_time() < wo_polled_us + (every > wo_back_ms ? every : wo_back_ms) * 1000LL) {
+        return;
+    }
+    esp_err_t err = get_doc(c, &ob, "");
+    int status = err == ESP_OK ? esp_http_client_get_status_code(c) : -1;
+    bool good = status == 200 && !ob.overflow && wow_parse(wo_body, ob.len, &wo_parsed);
+    if (status == 200 && !good) {
+        status = 500; // answered, but unreadable or too big
+    }
+    if (status != wo_status && !good) { // once, not every poll
+        ESP_LOGW(TAG, "wow: %s", err != ESP_OK ? esp_err_to_name(err) : status == 404 ? "HTTP 404, not set up or nothing posted" : "unreadable");
+    }
+    taskENTER_CRITICAL(&lock);
+    wo_status = status;
+    if (good) {
+        wo_fetched_us = esp_timer_get_time();
+    }
+    taskEXIT_CRITICAL(&lock);
+    if (good) {
+        xSemaphoreTake(panel_mutex, portMAX_DELAY);
+        wo_shared = wo_parsed;
+        wo_seq++;
+        xSemaphoreGive(panel_mutex);
+    }
+    wo_back_ms = good ? 0 : status == 404 || wo_back_ms * 2 > POLL_MAX_MS ? POLL_MAX_MS : wo_back_ms ? wo_back_ms * 2 : 2 * WO_POLL_MS;
+    wo_polled_us = esp_timer_get_time();
+}
+
 // The buffer holding frame t, or -1.
 static int holding(long long t)
 {
@@ -1662,7 +1739,8 @@ static void net_task(void *arg)
     esp_http_client_handle_t l = poll_client(cfg, "/api/v1/layout", &lb);
     esp_http_client_handle_t x = poll_client(cfg, "/api/v1/cards", &cb);
     esp_http_client_handle_t a = poll_client(cfg, "/api/v1/astro", &ab);
-    if (!c || !w || !l || !x || !a) {
+    esp_http_client_handle_t o = poll_client(cfg, "/api/v1/wow", &ob);
+    if (!c || !w || !l || !x || !a || !o) {
         ESP_LOGE(TAG, "AGGREGATOR_URL isn't usable: not polling");
         vTaskDelete(NULL);
     }
@@ -1694,6 +1772,7 @@ static void net_task(void *arg)
         if (up) {
             bool ok = poll_panel(c);
             soon |= serve_waiting(up);
+            wow_tick(o, up);
             if (ok) {
                 taskENTER_CRITICAL(&lock);
                 fetched_us = esp_timer_get_time();
@@ -1714,6 +1793,7 @@ static void net_task(void *arg)
                     ok = poll_layout(l);
                     soon |= serve_waiting(up);
                 }
+                wow_tick(o, up);
                 // Cards go last, on their own due time and back-off, so a slow /cards delays no other poll.
                 // A light or profile POST brings them forward once (cx_soon_us), whatever the back-off says.
                 bool cx_soon = cx_soon_us && esp_timer_get_time() >= cx_soon_us;
@@ -1724,6 +1804,7 @@ static void net_task(void *arg)
                     cx_due_us = esp_timer_get_time() + (cx_status == 404 ? 60000 : cx_back_ms) * 1000LL;
                     soon |= serve_waiting(up);
                 }
+                wow_tick(o, up);
                 // Astro goes after the weather poll, the frame fetch and the cards, on its own due time and back-off
                 // (never ok/wait_ms), so a slow /astro or sky download delays no other poll by more than its own time.
                 if (esp_timer_get_time() >= ax_due_us) {
@@ -1742,12 +1823,21 @@ static void net_task(void *arg)
             wait_ms = ok ? POLL_MS : (wait_ms * 2 < POLL_MAX_MS ? wait_ms * 2 : POLL_MAX_MS); // aggregator down: back off
         }
         // Sleep until the next poll, but serve taps (card done, notes read, alert text) the moment they arrive.
+        // The wait is cut into slices of a second at most, for the WoW page's poll.
+        // ponytail: the slice is also how a newly wanted WoW poll gets noticed (up to 1 s late); a wake request if that shows.
         req_t q;
-        TickType_t wait = pdMS_TO_TICKS(soon ? 1500 : up ? wait_ms : 1000);
-        feed(); // the wait is at most POLL_MAX_MS (30 s)
-        while (xQueueReceive(req_q, &q, wait) == pdTRUE) {
-            serve(&q, up);
-            wait = pdMS_TO_TICKS(1500); // then re-poll soon so the change comes back in the data
+        int64_t pass_us = esp_timer_get_time() + (soon ? 1500 : up ? wait_ms : 1000) * 1000LL;
+        for (;;) {
+            feed(); // a slice is at most 1 s, a request ~8 s
+            wow_tick(o, up);
+            int64_t left_ms = (pass_us - esp_timer_get_time()) / 1000;
+            if (left_ms <= 0) {
+                break;
+            }
+            if (xQueueReceive(req_q, &q, pdMS_TO_TICKS(left_ms < 1000 ? left_ms : 1000)) == pdTRUE) {
+                serve(&q, up);
+                pass_us = esp_timer_get_time() + 1500 * 1000LL; // then re-poll soon so the change comes back in the data
+            }
         }
     }
 }

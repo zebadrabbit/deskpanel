@@ -1025,6 +1025,15 @@
         ],
         "src": "none",
         "tap": true
+      },
+      "wow": {
+        "default_tap": "none",
+        "general": false,
+        "sizes": [
+          "4x6"
+        ],
+        "src": "none",
+        "tap": false
       }
     },
     "units": [

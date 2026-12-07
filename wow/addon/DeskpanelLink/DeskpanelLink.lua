@@ -1,0 +1,343 @@
+-- DeskpanelLink: encodes a few character values and the sellable contents of the bags into a strip of coloured
+-- blocks at the top-left of the screen, for the Deskpanel bridge to read (wow/PROTOCOL.md).
+-- Display only: it reads values and draws.
+local VERSION = 2
+local NBLOCKS, FRAME_LEN = 100, 294
+local SYNC = { { 0xD3, 0x5A, 0x1C }, { 0x2E, 0xA7, 0xE4 } }
+local MAX_ITEMS = 24
+local NAME_LEN = 24
+local NAME_TICKS = 3 -- the name slot moves to the next item every 0.3 s
+local DEFAULTS = { hidden = false, debug = false, auto = false, size = 4, session = 0, counts = {}, ignore = {} }
+-- Never for sale as a raw material: containers, weapons, armour, ammunition, quivers, quest items, keys.
+local SKIP_CLASS = { [1] = true, [2] = true, [4] = true, [6] = true, [11] = true, [12] = true, [13] = true }
+
+local band, bxor, lshift, rshift = bit.band, bit.bxor, bit.lshift, bit.rshift
+local floor, min, max = math.floor, math.min, math.max
+local secret = issecretvalue or function() return false end
+
+local db
+local buf, prev, n, seq = {}, {}, 0, 0
+local view = {}   -- the values behind the current frame, for /dpl debug
+local items = {}  -- what's for sale in the bags: { id =, bag =, looted = }, at most MAX_ITEMS
+local bagsDirty, force = true, true
+local nameAt, nameTick = 1, 0
+
+-- Forever hides some values from addons ("secrets"): one of those reads as the default instead.
+local function num(v, default)
+    if secret(v) or type(v) ~= "number" then return default end
+    return v
+end
+local function flag(v)
+    if secret(v) then return false end
+    return v and true or false
+end
+local function str(v)
+    if secret(v) or type(v) ~= "string" then return "" end
+    return v
+end
+-- A byte as a colour channel. The quarter step keeps it exact whether the client rounds or truncates
+-- (plain v / 255 came out one low for some values, e.g. 0xD0 drew as 0xCF).
+local function chan(v) return (v + 0.25) / 255 end
+local function say(msg) print("|cff66ccffDeskpanelLink|r " .. msg) end
+local function itemName(id) return str((C_Item.GetItemInfo(id))) end
+
+---------------------------------------------------------------------------------------------- bags
+local function bagSpace() -- ordinary bags only: a quiver or profession bag isn't loot space
+    local free, total = 0, 0
+    for bag = 0, 4 do
+        local f, family = C_Container.GetContainerNumFreeSlots(bag)
+        if family == 0 then
+            free = free + num(f, 0)
+            total = total + num(C_Container.GetContainerNumSlots(bag), 0)
+        end
+    end
+    return min(free, 255), min(total, 255)
+end
+
+-- Everything in the bags that could go on the auction house: not bound, not junk, not gear, not ignored.
+local function scanBags()
+    local count = {}
+    for bag = 0, 4 do
+        for slot = 1, num(C_Container.GetContainerNumSlots(bag), 0) do
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            local id = info and num(info.itemID, nil)
+            if id and not flag(info.isBound) and num(info.quality, 1) > 0 and not db.ignore[id] then
+                local classID = select(6, C_Item.GetItemInfoInstant(id))
+                if not SKIP_CLASS[num(classID, -1)] then
+                    count[id] = (count[id] or 0) + num(info.stackCount, 1)
+                end
+            end
+        end
+    end
+    wipe(items)
+    for id, c in pairs(count) do
+        items[#items + 1] = { id = id, bag = min(c, 65535), looted = min(db.counts[id] or 0, 65535) }
+    end
+    -- ponytail: with more than 24 kinds in the bags the addon can't rank by price (it has none), so what was
+    -- looted this session goes first, then the biggest piles. Price-ranked if Auctionator's in-game API is wanted.
+    table.sort(items, function(a, b)
+        if a.looted ~= b.looted then return a.looted > b.looted end
+        if a.bag ~= b.bag then return a.bag > b.bag end
+        return a.id < b.id
+    end)
+    for i = #items, MAX_ITEMS + 1, -1 do items[i] = nil end
+    bagsDirty = false
+end
+
+local function durability() -- the most worn equipped item, percent; 255 = nothing wears
+    local worst = 255
+    for slot = 1, 18 do
+        local cur, top = GetInventoryItemDurability(slot)
+        cur, top = num(cur, nil), num(top, nil)
+        if cur and top and top > 0 then worst = min(worst, floor(cur * 100 / top)) end
+    end
+    return worst
+end
+
+---------------------------------------------------------------------------------------------- encoding
+local function u8(v) n = n + 1; buf[n] = band(v, 0xFF) end
+local function u16(v) u8(rshift(v, 8)); u8(v) end
+local function u32(v) u8(rshift(v, 24)); u8(rshift(v, 16)); u8(rshift(v, 8)); u8(v) end
+local function text(s, len)
+    for i = 1, len do
+        local b = s:byte(i) or 0
+        if b ~= 0 and (b < 32 or b > 126) then b = 63 end -- '?'
+        u8(b)
+    end
+end
+
+local function crc8(bytes, len)
+    local c = 0
+    for i = 1, len do
+        c = bxor(c, bytes[i])
+        for _ = 1, 8 do
+            if band(c, 0x80) ~= 0 then c = band(bxor(lshift(c, 1), 0x07), 0xFF) else c = band(lshift(c, 1), 0xFF) end
+        end
+    end
+    return c
+end
+
+local function gather()
+    if bagsDirty then scanBags() end
+    local v = view
+    v.level = min(num(UnitLevel("player"), 0), 255)
+    v.xp, v.xpMax = num(UnitXP("player"), 0), num(UnitXPMax("player"), 0)
+    v.rested = num(GetXPExhaustion(), 0)
+    v.money = min(num(GetMoney(), 0), 0xFFFFFFFF)
+    v.bagFree, v.bagTotal = bagSpace()
+    v.combat, v.dead = flag(UnitAffectingCombat("player")), flag(UnitIsDeadOrGhost("player"))
+    v.resting, v.mounted = flag(IsResting()), flag(IsMounted())
+    v.flying = flag(UnitOnTaxi("player")) -- on a flight path, which also counts as mounted
+    v.durability = durability()
+    v.zone, v.subzone = str(GetRealZoneText()), str(GetSubZoneText())
+
+    n = 2 -- bytes 1 and 2 (version, sequence) are set in update()
+    u8(v.level); u32(v.xp); u32(v.xpMax); u32(v.rested); u32(v.money)
+    u8(v.bagFree); u8(v.bagTotal)
+    u8((v.combat and 1 or 0) + (v.dead and 2 or 0) + (v.resting and 4 or 0) + (v.mounted and 8 or 0) + db.session * 16)
+    u8(v.durability)
+    text(v.zone, 24); text(v.subzone, 24)
+    -- One item's name at a time, taking turns: the bridge remembers them.
+    nameTick = nameTick + 1
+    if nameTick >= NAME_TICKS then nameTick = 0; nameAt = nameAt + 1 end
+    if nameAt > #items then nameAt = 1 end
+    local named = items[nameAt]
+    u32(named and named.id or 0); text(named and itemName(named.id) or "", NAME_LEN)
+    u8(#items)
+    for i = 1, MAX_ITEMS do
+        local it = items[i]
+        u32(it and it.id or 0); u16(it and it.bag or 0); u16(it and it.looted or 0)
+    end
+    u8((db.auto and 1 or 0) + (v.flying and 2 or 0)) -- bit 0: /dpl auto; bit 1: on a flight path
+end
+
+---------------------------------------------------------------------------------------------- drawing
+-- No parent: the strip ignores the UI scale and stays up when the UI is hidden (Alt-Z).
+local strip = CreateFrame("Frame")
+strip:SetFrameStrata("TOOLTIP")
+local blocks = {}
+local debugBox, debugText
+
+local function layout()
+    local _, physH = GetPhysicalScreenSize()
+    local px = 768 / physH / strip:GetEffectiveScale() -- one physical pixel, in this frame's units
+    local side = px * db.size
+    strip:ClearAllPoints()
+    strip:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+    strip:SetSize(side * NBLOCKS, side)
+    for i = 1, NBLOCKS do
+        local t = blocks[i]
+        if not t then
+            t = strip:CreateTexture(nil, "OVERLAY")
+            t:SetSnapToPixelGrid(false)
+            t:SetTexelSnappingBias(0)
+            blocks[i] = t
+        end
+        t:ClearAllPoints()
+        t:SetPoint("TOPLEFT", strip, "TOPLEFT", (i - 1) * side, 0)
+        t:SetSize(side, side)
+    end
+    for i = 1, 2 do blocks[i]:SetColorTexture(chan(SYNC[i][1]), chan(SYNC[i][2]), chan(SYNC[i][3]), 1) end
+    strip:SetShown(not db.hidden)
+    force = true
+end
+
+local function coins(c)
+    return ("%dg %ds %dc"):format(floor(c / 10000), floor(c / 100) % 100, c % 100)
+end
+
+local function drawDebug()
+    if not debugBox then
+        debugBox = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+        debugBox:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 4, -24)
+        debugBox:SetFrameStrata("TOOLTIP")
+        debugBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8" })
+        debugBox:SetBackdropColor(0, 0, 0, 0.8)
+        debugText = debugBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        debugText:SetPoint("TOPLEFT", 6, -6)
+        debugText:SetJustifyH("LEFT")
+    end
+    debugBox:SetShown(db.debug)
+    if not db.debug then return end
+    local v = view
+    local lines = {
+        ("DeskpanelLink v%d  seq %d  crc %02X  block %d px%s"):format(VERSION, seq, buf[FRAME_LEN] or 0, db.size,
+            db.hidden and "  (strip hidden)" or ""),
+        ("level %d   xp %d / %d   rested %d"):format(v.level, v.xp, v.xpMax, v.rested),
+        ("money %s   bags %d / %d   durability %s"):format(coins(v.money), v.bagFree, v.bagTotal,
+            v.durability == 255 and "n/a" or v.durability .. "%"),
+        ("combat %s  dead %s  resting %s  mounted %s  session %d"):format(tostring(v.combat), tostring(v.dead),
+            tostring(v.resting), tostring(v.mounted), db.session),
+        ("zone '%s'   subzone '%s'"):format(v.zone, v.subzone),
+        ("%d kinds for sale in the bags (in bags / looted this session):"):format(#items),
+    }
+    for i = 1, min(#items, 12) do
+        local it = items[i]
+        lines[#lines + 1] = ("  %d  %s  x%d / +%d"):format(it.id, itemName(it.id), it.bag, it.looted)
+    end
+    if #items > 12 then lines[#lines + 1] = ("  ... and %d more"):format(#items - 12) end
+    debugText:SetText(table.concat(lines, "\n"))
+    debugBox:SetSize(debugText:GetStringWidth() + 12, debugText:GetStringHeight() + 12)
+end
+
+local function update()
+    gather()
+    local changed = force
+    for i = 3, FRAME_LEN - 1 do
+        if buf[i] ~= prev[i] then changed = true; break end
+    end
+    if not changed then return end
+    force = false
+    seq = (seq + 1) % 256
+    buf[1], buf[2] = VERSION, seq
+    buf[FRAME_LEN] = crc8(buf, FRAME_LEN - 1)
+    for i = 1, FRAME_LEN do prev[i] = buf[i] end
+    for b = 0, NBLOCKS - 3 do
+        blocks[b + 3]:SetColorTexture(chan(buf[b * 3 + 1]), chan(buf[b * 3 + 2]), chan(buf[b * 3 + 3]), 1)
+    end
+    drawDebug()
+end
+
+---------------------------------------------------------------------------------------------- loot
+-- "You receive loot: %sx%d" -> "^You receive loot: (.+)x(%d+)$", whatever the client's language.
+local function pattern(fmt)
+    if type(fmt) ~= "string" then return nil end
+    fmt = fmt:gsub("[%(%)%.%+%-%*%?%[%]%^%$]", "%%%0")
+    fmt = fmt:gsub("%%%d%$s", "(.+)"):gsub("%%%d%$d", "(%%d+)"):gsub("%%s", "(.+)"):gsub("%%d", "(%%d+)")
+    return "^" .. fmt .. "$"
+end
+local LOOT_MANY, LOOT_ONE = pattern(LOOT_ITEM_SELF_MULTIPLE), pattern(LOOT_ITEM_SELF)
+
+local function onLoot(msg)
+    if secret(msg) or type(msg) ~= "string" then return end
+    local link, qty
+    if LOOT_MANY then link, qty = msg:match(LOOT_MANY) end
+    if not link and LOOT_ONE then link, qty = msg:match(LOOT_ONE), 1 end
+    if not link then return end
+    local id = tonumber(link:match("|Hitem:(%d+)"))
+    if id then
+        db.counts[id] = (db.counts[id] or 0) + (tonumber(qty) or 1)
+        bagsDirty = true
+    end
+end
+
+---------------------------------------------------------------------------------------------- commands
+local function list()
+    say(("strip %s, block %d px, session %d. %d kinds for sale in the bags:"):format(db.hidden and "hidden" or "shown",
+        db.size, db.session, #items))
+    for _, it in ipairs(items) do
+        print(("   %d  %s  x%d in bags, +%d looted"):format(it.id, itemName(it.id), it.bag, it.looted))
+    end
+    for id in pairs(db.ignore) do print(("   ignored: %d  %s"):format(id, itemName(id))) end
+end
+
+SLASH_DESKPANELLINK1 = "/dpl"
+SlashCmdList.DESKPANELLINK = function(input)
+    local cmd, arg = input:match("^(%S*)%s*(.-)%s*$")
+    cmd = cmd:lower()
+    local id = tonumber(arg) or tonumber(arg:match("item:(%d+)"))
+    if cmd == "hide" or cmd == "show" then
+        db.hidden = cmd == "hide"
+        strip:SetShown(not db.hidden)
+        say("strip " .. (db.hidden and "hidden: the panel will show 'WoW offline'" or "shown"))
+    elseif cmd == "reset" then
+        wipe(db.counts)
+        db.session = (db.session + 1) % 16
+        say("session reset: loot counts, timer and gold earned start over")
+    elseif cmd == "ignore" and id then
+        db.ignore[id] = true
+        say("ignoring " .. id .. " " .. itemName(id))
+    elseif cmd == "unignore" and id then
+        db.ignore[id] = nil
+        say("no longer ignoring " .. id .. " " .. itemName(id))
+    elseif cmd == "auto" or cmd == "off" then
+        db.auto = cmd == "auto"
+        say(db.auto and "auto: the panel stays on the WoW page while the game is running"
+            or "off: the panel tours its tabs as usual")
+    elseif cmd == "debug" then
+        db.debug = not db.debug
+    elseif cmd == "size" and id then
+        db.size = max(3, min(16, floor(id)))
+        layout()
+        say("block size " .. db.size .. " px")
+    else
+        list()
+        print("   /dpl auto | off | hide | show | reset | ignore <itemID or link> | unignore <itemID or link> | debug | size <3-16>")
+        return
+    end
+    bagsDirty, force = true, true
+    update()
+end
+
+---------------------------------------------------------------------------------------------- events
+local elapsed = 0
+local events = CreateFrame("Frame")
+events:RegisterEvent("PLAYER_LOGIN")
+events:SetScript("OnEvent", function(_, event, msg)
+    if event == "CHAT_MSG_LOOT" then
+        onLoot(msg)
+    elseif event == "BAG_UPDATE_DELAYED" then
+        bagsDirty = true
+    elseif event == "PLAYER_LOGIN" then
+        DeskpanelLinkDB = DeskpanelLinkDB or {}
+        db = DeskpanelLinkDB
+        for k, v in pairs(DEFAULTS) do
+            if db[k] == nil then db[k] = type(v) == "table" and {} or v end
+        end
+        db.items = nil -- version 1's tracked list
+        events:RegisterEvent("CHAT_MSG_LOOT")
+        events:RegisterEvent("BAG_UPDATE_DELAYED")
+        events:RegisterEvent("DISPLAY_SIZE_CHANGED")
+        events:RegisterEvent("UI_SCALE_CHANGED")
+        layout()
+        events:SetScript("OnUpdate", function(_, dt) -- about 10 times a second
+            elapsed = elapsed + dt
+            if elapsed >= 0.1 then
+                elapsed = 0
+                update()
+            end
+        end)
+    else
+        layout()
+    end
+end)

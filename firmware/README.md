@@ -34,6 +34,7 @@ The card modules (`main/card_*.c`, all built on `card_util.c`), one `card_type_t
 | `card_dots.c` | `dots` | Tailscale and service dots, `+N` for what doesn't fit |
 | `card_board.c` | `board` | the Planka boards, flipped vertically, tap an open card to mark it done |
 | `card_radar.c` | `radar` | the weather radar loop, conditions, alert badge and the takeover's red frame |
+| `card_wow.c` | `wow` | World of Warcraft farming stats from `/api/v1/wow` (parsed by `wow.c`), polled once a second only while its tab is on screen; "WoW offline" after 5 s without data |
 | `card_util.c` | | shared frame, dimming, tap handling, and the dimmed `no gpu 'X'` / `no pool 'X'` note for a missing source |
 
 **General cards and the `values()` hook.** The five general types draw numbers the aggregator has already

@@ -31,6 +31,9 @@ void card_tap(const card_t *c);                        // runs c->def->tap (noti
 extern const card_type_t card_gpu, card_pool, card_alerts, card_dots, card_board, card_radar;
 extern const card_type_t card_number, card_gauge, card_bars, card_status, card_graph; // general: values(), no update()
 extern const card_type_t card_light, card_profile; // Home Assistant lights: values(), and their own touches
+extern const card_type_t card_wow;
+bool card_wow_online(void); // a WoW card is on the panel and its feed is fresh
+bool card_wow_sticky(void); // ... and the player asked for the panel to stay on it (/dpl auto) // World of Warcraft farming stats: its own feed (net_wow_take), fills a tab
 
 // The light and profile cards' requests (net_light / net_profile) share one result queue, read in card_light.c.
 void card_acts_start(void);                // start reading it (each such card's create(); once is enough)
