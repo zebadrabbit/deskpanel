@@ -7,7 +7,7 @@ import prices as pr
 from session import Session, document
 
 STATE = {"session": 3, "money": 100_000, "level": 48, "zone": "Tanaris", "subzone": "Gadgetzan", "combat": False,
-         "dead": False, "resting": False, "mounted": False, "flying": False, "sticky": True, "xp": 1, "xp_max": 2, "rested": 0, "bag_free": 4,
+         "dead": False, "resting": False, "mounted": False, "flying": False, "sticky": True, "mail": True, "dps": 150, "damage": 2394, "ammo": None, "stats": {"strength": 53}, "xp": 1, "xp_max": 2, "rested": 0, "bag_free": 4,
          "bag_total": 56, "durability": 89, "items": [{"id": 999, "bag": 2, "looted": 2}, {"id": 4304, "bag": 46, "looted": 10},
                    {"id": 4291, "bag": 3, "looted": 0}]}
 

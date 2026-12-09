@@ -1,6 +1,8 @@
 {"age_ms": 380, "wow": {"level": 48, "zone": "Tanaris", "subzone": "Steamwheedle Port", "combat": false, "dead": false,
  "resting": false, "mounted": true, "xp": 13329, "xp_max": 135100, "rested": 7058, "money": 667500, "bag_free": 21,
- "bag_total": 56, "durability": 89, "last_update": 1795032000,
+ "bag_total": 56, "durability": 89, "dps": 150, "damage": 2394, "ammo": 1432,
+ "stats": {"strength": 53, "agility": 80, "stamina": 61, "intellect": 30, "spirit": 41, "attack_power": 440, "crit": 3.3,
+  "armor": 1210}, "last_update": 1795032000,
  "session": {"seconds": 5050, "paused": false, "gold": 142000, "gold_per_hour": 100500},
  "items": [
   {"id": 4304, "name": "Thick Leather", "bag": 46, "looted": 31, "per_hour": 22.1, "price": 695, "value": 31970},

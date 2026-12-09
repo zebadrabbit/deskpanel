@@ -26,7 +26,7 @@ times, so there is nothing to encode.
 ## Set it up
 
 1. **Addon.** Copy `addon/DeskpanelLink` into `World of Warcraft/_forever_/Interface/AddOns/`, then `/reload`.
-   A thin row of coloured blocks appears in the top-left corner (400 × 4 pixels).
+   A thin row of coloured blocks appears in the top-left corner (440 × 4 pixels).
 2. **Game window.** Use **windowed fullscreen**. Exclusive fullscreen can stop screen capture.
 3. **Aggregator.** Add a token of your own to `aggregator/.env` and recreate the container:
    ```sh
@@ -59,13 +59,20 @@ times, so there is nothing to encode.
 ## On the panel
 
 - **Top:** level, zone and subzone, a pill for flying (on a flight path), mounted, resting, in combat or dead, and the session's clock on
-  the right. In combat the tile's edge beats red.
+  the right, with a blue envelope beside it while unread mail is waiting (the minimap envelope: an auction sold,
+  or expired). In combat the tile's edge beats red.
 - **Left:** the XP bar (violet), with rested XP behind it (blue); gold earned (green, or
-  red for a loss) and looted value, each with its per-hour rate. Rates appear after the session's first minute.
+  red for a loss) and looted value, each with its per-hour rate. Rates appear after the session's first minute. The last fight's damage per second sits under them.
 - **Right:** the eight most valuable piles in your bags: how many you have, the price each, the pile's value,
   how many you looted this session and per hour. A dash is an item Auctionator has no price for.
 - **Bottom:** free bag slots (amber at 4 or fewer), bag value (everything listed or not), your purse,
   durability of your most worn item (amber at 20 % or less), and when the prices were last written.
+- **In combat** one tile replaces the left and right ones: your stats down the left (strength, agility, stamina,
+  intellect, spirit, melee attack power and crit, armor), the fight's clock, and your ammunition count (amber at
+  200 or fewer; absent with no ammunition equipped). When the fight ends it shows the fight's damage per second
+  and damage (from the game's own damage meter) and the XP it earned for 8 seconds, then the farming tiles return.
+  Forever hides the damage meter and the stats from addons during a fight, so nothing shows damage mid-fight and
+  the stats are the ones from just before it. Health and mana are hidden always.
 - **"WoW offline"** over a dimmed page: nothing from the bridge for 5 seconds. The game is closed, the strip is
   hidden or covered, or the bridge isn't running. The session clock stops after 30 seconds and carries on when
   you're back.
@@ -107,8 +114,8 @@ within a few seconds, and the panel shows how old the prices are.
 
 | You see | Check |
 |---------|-------|
-| "WoW offline" while playing | Is the strip visible (`/dpl show`)? Is another window covering the game's top-left corner? Is the bridge running? |
-| Nothing decodes | `python bridge.py --debug` prints every decoded frame and a good/bad count every 10 s. All bad with the strip visible: try `/dpl size 6`; turn off Night light and HDR, which change colours. The game window must be at least 400 pixels wide (more with a bigger block size). |
+| "WoW offline" while playing | Is the strip visible (`/dpl show`)? Is another window covering the game's top-left corner? Is the bridge running? After updating the addon, restart the bridge too: the two must speak the same protocol version. |
+| Nothing decodes | `python bridge.py --debug` prints every decoded frame and a good/bad count every 10 s. All bad with the strip visible: try `/dpl size 6`; turn off Night light and HDR, which change colours. The game window must be at least 440 pixels wide (more with a bigger block size). |
 | `post failed` in `--debug` | `server` or `token` in `config.json`, or `WOW_TOKEN` isn't set on the aggregator |
 | Prices missing or old | `/reload` after scanning; check `auctionator_path` and `auctionator_db_key` |
 | An item you'd never sell is listed | `/dpl ignore` it |

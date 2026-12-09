@@ -1,12 +1,13 @@
 -- DeskpanelLink: encodes a few character values and the sellable contents of the bags into a strip of coloured
 -- blocks at the top-left of the screen, for the Deskpanel bridge to read (wow/PROTOCOL.md).
 -- Display only: it reads values and draws.
-local VERSION = 2
-local NBLOCKS, FRAME_LEN = 100, 294
+local VERSION = 3
+local NBLOCKS, FRAME_LEN = 110, 324
 local SYNC = { { 0xD3, 0x5A, 0x1C }, { 0x2E, 0xA7, 0xE4 } }
 local MAX_ITEMS = 24
 local NAME_LEN = 24
 local NAME_TICKS = 3 -- the name slot moves to the next item every 0.3 s
+local FIGHT_TICKS = 5 -- the damage meter and the stats are read every 0.5 s
 local DEFAULTS = { hidden = false, debug = false, auto = false, size = 4, session = 0, counts = {}, ignore = {} }
 -- Never for sale as a raw material: containers, weapons, armour, ammunition, quivers, quest items, keys.
 local SKIP_CLASS = { [1] = true, [2] = true, [4] = true, [6] = true, [11] = true, [12] = true, [13] = true }
@@ -20,7 +21,7 @@ local buf, prev, n, seq = {}, {}, 0, 0
 local view = {}   -- the values behind the current frame, for /dpl debug
 local items = {}  -- what's for sale in the bags: { id =, bag =, looted = }, at most MAX_ITEMS
 local bagsDirty, force = true, true
-local nameAt, nameTick = 1, 0
+local nameAt, nameTick, fightTick = 1, 0, 0
 
 -- Forever hides some values from addons ("secrets"): one of those reads as the default instead.
 local function num(v, default)
@@ -94,6 +95,53 @@ local function durability() -- the most worn equipped item, percent; 255 = nothi
     return worst
 end
 
+---------------------------------------------------------------------------------------------- combat
+-- This fight's damage (the last fight's, once it's over) from the game's own damage meter: per second, total.
+-- Forever keeps the combat log from addons, so there is no adding it up here.
+local function fight()
+    local M, E = C_DamageMeter, Enum
+    if not (M and M.GetCombatSessionFromType and E.DamageMeterSessionType and E.DamageMeterType) then return 0, 0 end
+    local ok, s = pcall(M.GetCombatSessionFromType, E.DamageMeterSessionType.Current, E.DamageMeterType.DamageDone)
+    if not ok or type(s) ~= "table" or type(s.combatSources) ~= "table" then return 0, 0 end
+    local me = UnitName("player")
+    for _, c in ipairs(s.combatSources) do
+        if flag(c.isLocalPlayer) or str(c.name) == me then
+            return min(floor(num(c.amountPerSecond, 0) + 0.5), 65535), min(floor(num(c.totalAmount, 0)), 0xFFFFFFFF)
+        end
+    end
+    return 0, 0
+end
+
+-- A stat with gear and buffs, when the client gives one. In combat Forever hides the stats (they read as secrets):
+-- nil then, and the value from before the fight stays.
+local function stat(base, effective)
+    local v = num(effective, num(base, nil))
+    return v and max(0, min(floor(v), 65535))
+end
+
+local hasAmmoSlot, AMMO_SLOT = pcall(GetInventorySlotInfo, "AmmoSlot")
+
+local function readFight()
+    local v = view
+    v.ammo = v.ammo or 65535 -- 65535: no ammunition slot, or nothing in it
+    if hasAmmoSlot and AMMO_SLOT then
+        if num(GetInventoryItemID("player", AMMO_SLOT), nil) then
+            local count = num(GetInventoryItemCount("player", AMMO_SLOT), nil)
+            if count then v.ammo = min(count, 65534) end -- hidden: the last count stays
+        else
+            v.ammo = 65535
+        end
+    end
+    v.dps, v.damage = fight()
+    v.stats = v.stats or { 0, 0, 0, 0, 0 }
+    for i = 1, 5 do v.stats[i] = stat(UnitStat("player", i)) or v.stats[i] end -- strength, agility, stamina, intellect, spirit
+    local base, plus, minus = UnitAttackPower("player")
+    v.ap = num(base, nil) and stat(base + num(plus, 0) + num(minus, 0)) or v.ap or 0
+    local crit = num(GetCritChance(), nil)
+    v.crit = crit and stat(crit * 10 + 0.5) or v.crit or 0 -- tenths of a percent
+    v.armor = stat(UnitArmor("player")) or v.armor or 0
+end
+
 ---------------------------------------------------------------------------------------------- encoding
 local function u8(v) n = n + 1; buf[n] = band(v, 0xFF) end
 local function u16(v) u8(rshift(v, 8)); u8(v) end
@@ -128,8 +176,11 @@ local function gather()
     v.combat, v.dead = flag(UnitAffectingCombat("player")), flag(UnitIsDeadOrGhost("player"))
     v.resting, v.mounted = flag(IsResting()), flag(IsMounted())
     v.flying = flag(UnitOnTaxi("player")) -- on a flight path, which also counts as mounted
+    v.mail = flag(HasNewMail()) -- the minimap envelope: unread mail is waiting
     v.durability = durability()
     v.zone, v.subzone = str(GetRealZoneText()), str(GetSubZoneText())
+    fightTick = fightTick - 1
+    if fightTick <= 0 then fightTick = FIGHT_TICKS; readFight() end
 
     n = 2 -- bytes 1 and 2 (version, sequence) are set in update()
     u8(v.level); u32(v.xp); u32(v.xpMax); u32(v.rested); u32(v.money)
@@ -148,7 +199,12 @@ local function gather()
         local it = items[i]
         u32(it and it.id or 0); u16(it and it.bag or 0); u16(it and it.looted or 0)
     end
-    u8((db.auto and 1 or 0) + (v.flying and 2 or 0)) -- bit 0: /dpl auto; bit 1: on a flight path
+    u8((db.auto and 1 or 0) + (v.flying and 2 or 0) + (v.mail and 4 or 0)) -- bit 0: /dpl auto; 1: on a flight path; 2: mail waiting
+    u16(v.dps); u32(v.damage)
+    for i = 1, 5 do u16(v.stats[i]) end
+    u16(v.ap); u16(v.crit); u16(v.armor)
+    u16(v.ammo)
+    for _ = 1, 6 do u8(0) end -- reserved
 end
 
 ---------------------------------------------------------------------------------------------- drawing
@@ -206,9 +262,11 @@ local function drawDebug()
         ("level %d   xp %d / %d   rested %d"):format(v.level, v.xp, v.xpMax, v.rested),
         ("money %s   bags %d / %d   durability %s"):format(coins(v.money), v.bagFree, v.bagTotal,
             v.durability == 255 and "n/a" or v.durability .. "%"),
-        ("combat %s  dead %s  resting %s  mounted %s  session %d"):format(tostring(v.combat), tostring(v.dead),
-            tostring(v.resting), tostring(v.mounted), db.session),
+        ("combat %s  dead %s  resting %s  mounted %s  mail %s  session %d"):format(tostring(v.combat), tostring(v.dead),
+            tostring(v.resting), tostring(v.mounted), tostring(v.mail), db.session),
         ("zone '%s'   subzone '%s'"):format(v.zone, v.subzone),
+        ("fight %d dps, %d damage   str %d agi %d sta %d int %d spi %d   ap %d  crit %.1f%%  armor %d  ammo %d"):format(v.dps, v.damage,
+            v.stats[1], v.stats[2], v.stats[3], v.stats[4], v.stats[5], v.ap, v.crit / 10, v.armor, v.ammo),
         ("%d kinds for sale in the bags (in bags / looted this session):"):format(#items),
     }
     for i = 1, min(#items, 12) do

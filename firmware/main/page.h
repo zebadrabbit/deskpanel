@@ -38,7 +38,7 @@ bool ui_sheet_is_open(void);
 // and accents draws; LV_SYMBOL_* glyphs fall back to the built-in fonts. Ready before create().
 // 14 / 17 / 22 are the weather mockup's sizes (17 and 22 shared with the astronomical clock).
 extern const lv_font_t *font_text_12, *font_text_16, *font_text_20;
-extern const lv_font_t *font_text_14, *font_text_17, *font_text_22;
+extern const lv_font_t *font_text_14, *font_text_17, *font_text_22, *font_text_48;
 // Card values at 28 px: the built-in Montserrat 28 (no RAM), with a 28 px Tiny TTF behind it for the glyphs it
 // lacks (the em dash of a card with no value, a unit's accents), so only those are rendered and cached.
 extern const lv_font_t *font_num_28;

@@ -53,7 +53,7 @@ extern const uint8_t xbold_end[] asm("_binary_Montserrat_ExtraBold_sub_ttf_end")
 extern const uint8_t semi_start[] asm("_binary_Montserrat_SemiBold_sub_ttf_start");
 extern const uint8_t semi_end[] asm("_binary_Montserrat_SemiBold_sub_ttf_end");
 const lv_font_t *font_text_12, *font_text_16, *font_text_20, *font_bold_120, *font_semi_26, *font_num_28;
-const lv_font_t *font_text_14, *font_text_17, *font_text_22;
+const lv_font_t *font_text_14, *font_text_17, *font_text_22, *font_text_48;
 static lv_font_t num_28;
 EXT_RAM_BSS_ATTR static cards_t vals; // the newest /api/v1/cards document (~30 KB)
 static uint32_t vals_seen;
@@ -657,6 +657,7 @@ void ui_init(lv_display_t *disp)
     font_text_17 = ttf(ttf_start, ttf_end, 17, &lv_font_montserrat_16);
     font_text_20 = ttf(ttf_start, ttf_end, 20, &lv_font_montserrat_20);
     font_text_22 = ttf(ttf_start, ttf_end, 22, &lv_font_montserrat_20);
+    font_text_48 = ttf(ttf_start, ttf_end, 48, NULL); // the WoW page's fight clock and ammunition
     // 120 px glyphs are up to ~6.7 KB each, small enough to land in internal RAM: cache one temperature's 4.
     font_bold_120 = lv_tiny_ttf_create_data_ex(xbold_start, xbold_end - xbold_start, 120, LV_FONT_KERNING_NORMAL, 4);
     font_semi_26 = ttf(semi_start, semi_end, 26, &lv_font_montserrat_28);

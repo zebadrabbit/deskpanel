@@ -1,16 +1,20 @@
-"""DeskpanelLink strip protocol, version 2 (see ../PROTOCOL.md). Pure functions: no screen, no network."""
+"""DeskpanelLink strip protocol, version 3 (see ../PROTOCOL.md). Pure functions: no screen, no network."""
 import struct
 
-VERSION = 2
+VERSION = 3
 SYNC = ((0xD3, 0x5A, 0x1C), (0x2E, 0xA7, 0xE4))
-NBLOCKS = 100
-FRAME_LEN = 294
+NBLOCKS = 110
+FRAME_LEN = 324
 MIN_BLOCK, MAX_BLOCK = 3, 16
 SYNC_TOLERANCE = 2
 ITEM_SLOTS = 24
 # version .. subzone, then the name slot (item ID, name) and the number of items: 100 bytes
 _HEAD = struct.Struct(">BBBIIIIBBBB24s24sI24sB")
 _ITEM = struct.Struct(">IHH")  # item ID, in the bags, looted this session
+# more flags, the fight's damage per second and total, five stats, attack power, crit in tenths, armor,
+# ammunition (65535 = none), 6 reserved
+_TAIL = struct.Struct(">BHI5HHHHH6x")
+STATS = ("strength", "agility", "stamina", "intellect", "spirit")
 
 
 def crc8(data: bytes) -> int:
@@ -42,7 +46,10 @@ def encode(state: dict, seq: int) -> bytes:
                       _text(f("zone", "")), _text(f("subzone", "")), name_id, _text(name), len(items))
     for i in items + [{"id": 0, "bag": 0, "looted": 0}] * (ITEM_SLOTS - len(items)):
         body += _ITEM.pack(i["id"], min(i["bag"], 65535), min(i["looted"], 65535))
-    body += bytes([(f("sticky", 0) and 1) | (f("flying", 0) and 2)])  # bit 0: /dpl auto; bit 1: on a flight path
+    more = (f("sticky", 0) and 1) | (f("flying", 0) and 2) | (f("mail", 0) and 4)  # /dpl auto; on a flight path; mail waiting
+    st = f("stats") or {}
+    body += _TAIL.pack(more, f("dps", 0), f("damage", 0), *(st.get(k, 0) for k in STATS), st.get("attack_power", 0),
+                       round(st.get("crit", 0) * 10), st.get("armor", 0), 65535 if f("ammo") is None else f("ammo"))
     return body + bytes([crc8(body)])
 
 
@@ -58,11 +65,15 @@ def parse(frame: bytes) -> dict | None:
         if iid:
             items.append({"id": iid, "bag": bag, "looted": looted})
     name = _untext(name)
+    more, dps, damage, *stats, ap, crit, armor, ammo = _TAIL.unpack_from(frame, _HEAD.size + ITEM_SLOTS * _ITEM.size)
     return {
         "seq": seq, "level": level, "xp": xp, "xp_max": xp_max, "rested": rested, "money": money,
         "bag_free": free, "bag_total": total,
         "combat": bool(flags & 1), "dead": bool(flags & 2), "resting": bool(flags & 4), "mounted": bool(flags & 8),
-        "sticky": bool(frame[-2] & 1), "flying": bool(frame[-2] & 2), "session": flags >> 4, "durability": None if dur == 255 else dur,
+        "sticky": bool(more & 1), "flying": bool(more & 2), "mail": bool(more & 4),
+        "dps": dps, "damage": damage, "ammo": None if ammo == 65535 else ammo,
+        "stats": dict(zip(STATS, stats), attack_power=ap, crit=crit / 10, armor=armor),
+        "session": flags >> 4, "durability": None if dur == 255 else dur,
         "zone": _untext(zone), "subzone": _untext(subzone),
         "name": (name_id, name) if name_id and name else None,
         "items": items,
@@ -74,7 +85,7 @@ def _near(a, b) -> bool:
 
 
 def read_strip(px, width: int, height: int) -> bytes | None:
-    """Find the strip at the image's top-left and return its 294 frame bytes, or None when it isn't there.
+    """Find the strip at the image's top-left and return its frame bytes, or None when it isn't there.
 
     px(x, y) returns (r, g, b). The block size is the width of sync block 1.
     """

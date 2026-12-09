@@ -22,6 +22,13 @@ typedef struct {
     long long xp, xp_max, rested, money;
     bool combat, dead, resting, mounted, flying;
     bool sticky; // /dpl auto: keep the panel on this page
+    bool mail; // unread mail is waiting (the minimap envelope)
+    int dps;          // this fight's damage per second (the last fight's once it's over), 0 = none yet
+    long long damage; // ... and its total
+    int stats[5];     // strength, agility, stamina, intellect, spirit
+    int attack_power, armor;
+    float crit;       // percent
+    int ammo;         // in the ammunition slot, or WOW_NONE
     char zone[25], subzone[25];
     int seconds;      // the session's clock
     bool paused;

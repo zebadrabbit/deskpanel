@@ -3102,7 +3102,15 @@ static int wow(void)
         return fail("on a flight path the pill doesn't say flying");
     }
     wow_doc.flying = false;
-    wow_doc.combat = true;
+    if (find(scr, LV_SYMBOL_ENVELOPE, false)) { // (find sees only what's visible)
+        return fail("the WoW page shows mail with none waiting");
+    }
+    wow_doc.mail = true;
+    wow_seq++;
+    run(500);
+    if (!find(scr, LV_SYMBOL_ENVELOPE, false)) {
+        return fail("the WoW page doesn't show mail waiting");
+    }
     wow_doc.mounted = false;
     wow_doc.bag_free = 3;
     wow_doc.durability = 15;
@@ -3110,12 +3118,40 @@ static int wow(void)
     wow_doc.items[1].price = wow_doc.items[1].value = WOW_NONE;
     wow_seq++;
     run(500);
-    shot("wow-combat");
     lv_obj_t *bags = find(scr, "3 / 56 free", false);
-    if (!find(scr, "in combat", false) || !bags || !find(scr, "-12s 50c", false) ||
+    if (!bags || !find(scr, "-12s 50c", false) || !find(scr, "last fight 150 dps", false) || find(scr, "DPS", false) ||
         !lv_color_eq(lv_obj_get_style_text_color(bags, 0), lv_color_hex(COL_WARN))) {
-        return fail("the WoW page in combat: no pill, no loss, or 3 free bag slots aren't amber");
+        return fail("the WoW page: no loss, no last fight, the fight's figures out of combat, or 3 free bag slots aren't amber");
     }
+    // In combat one tile takes the farming tiles' place: the stats, the fight's clock, the ammunition.
+    // Forever hides the damage meter until the fight is over: its figures read 0 meanwhile.
+    wow_doc.combat = true;
+    wow_doc.dps = 0;
+    wow_doc.damage = 0;
+    wow_seq++;
+    run(3500);
+    shot("wow-combat");
+    if (!find(scr, "in combat", false) || !find(scr, "Fight", false) || !find(scr, "0:03", false) || !find(scr, "1432", false) ||
+        !find(scr, "3.3%", false) || !find(scr, "440", false) || find(scr, "-12s 50c", false) || find(scr, "Thick Leather", false)) {
+        return fail("the WoW page in combat: no pill, no clock, no ammunition, no stats, or the farming tiles still show");
+    }
+    wow_doc.combat = false; // the fight is over: what it did, and the XP it earned, for a few seconds
+    wow_doc.dps = 135;
+    wow_doc.damage = 2565;
+    wow_doc.xp += 1250;
+    wow_seq++;
+    run(1000);
+    shot("wow-after");
+    if (!find(scr, "Fight over", false) || !find(scr, "135 dps", false) || !find(scr, "2565 damage", false) || !find(scr, "+1250 XP", false)) {
+        return fail("the WoW page after a fight: no summary with its damage per second and the XP earned");
+    }
+    run(9000);
+    if (find(scr, "Fight over", false) || !find(scr, "Thick Leather", false) || !find(scr, "last fight 135 dps", false)) {
+        return fail("the WoW page doesn't return to the farming tiles after the fight's summary");
+    }
+    wow_doc.combat = true; // (the tests below expect the page in combat)
+    wow_seq++;
+    run(500);
     ui_show_tab("Other");
     run(1000);
     if (wow_wanted) {

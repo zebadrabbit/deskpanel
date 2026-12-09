@@ -1,7 +1,9 @@
 // The WoW page (card type "wow", 4x6: the whole 800x368 tab). World of Warcraft farming stats from the bridge
 // (wow/README.md), through GET /api/v1/wow, which it asks the net task to poll only while its tab is on screen.
 //   top     level, zone and subzone, a state pill, the session's clock; the tile's edge beats red while in combat
-//   left    the XP bar with rested XP behind it, gold earned and looted value, each with a rate
+//   left    the XP bar with rested XP behind it, gold earned and looted value, each with a rate;
+//   combat  one tile in place of left and right: the stats, the fight's clock, the ammunition; for WOW_AFTER_MS
+//           after the fight, its damage per second, damage and the XP it earned (Forever hides those in combat)
 //   right   what's for sale in the bags: have, price each, pile value, looted this session and per hour
 //   bottom  bag space (amber at WOW_BAGS_LOW or fewer), bag value, purse, durability, how old the prices are
 // With no fresh data for WOW_OFFLINE_MS the page dims under "WoW offline".
@@ -21,6 +23,8 @@
 #define WOW_DUR_LOW    20   // percent: durability turns amber at or under it
 #define WOW_ROWS       8    // item rows that fit at 16 px
 #define WOW_GOLD       0xe3b341
+#define WOW_AFTER_MS   8000 // the fight's summary stays this long
+#define WOW_AMMO_LOW   200  // the ammunition count turns amber at or under it
 #define LEFT_W         220
 #define XP_W           (LEFT_W - 24) // the left tile's inner width: the XP bar's
 #define XP_H           24
@@ -34,7 +38,12 @@ static lv_obj_t *root, *message, *top;
 static lv_obj_t *level, *zone, *subzone, *pill;
 static lv_obj_t *xp_title, *xp_fill, *xp_rested, *xp_text, *rest_text, *clock_l, *gold, *gold_rate, *loot, *loot_rate;
 static wow_row_t rows[WOW_ROWS];
-static lv_obj_t *more, *bags, *bag_value, *purse, *dura, *prices;
+static lv_obj_t *mid, *battle, *last_fight, *stats[8], *fight_title, *fight_clock, *ammo, *ammo_box, *hint, *res_dps, *res_damage, *res_xp;
+static bool fighting, xp_known;
+static int64_t fight_us, over_us; // when the fight on show began; when it ended (0: still on, or none yet)
+static long long xp0, xp_max0;    // the XP before the fight, for what it earned
+static int level0;
+static lv_obj_t *more, *bags, *bag_value, *purse, *dura, *prices, *mail;
 static lv_timer_t *timer;
 static wow_t doc;
 static uint32_t seen;
@@ -166,6 +175,24 @@ static void render(void)
     }
     ui_text(rest_text, b);
 
+    b[0] = '\0';
+    if (doc.dps > 0) {
+        snprintf(b, sizeof b, "last fight %d dps", doc.dps);
+    }
+    ui_text(last_fight, b);
+    for (int i = 0; i < 8; i++) {
+        if (i == 6) {
+            snprintf(b, sizeof b, "%.1f%%", (double)doc.crit);
+        } else {
+            snprintf(b, sizeof b, "%d", i < 5 ? doc.stats[i] : i == 5 ? doc.attack_power : doc.armor);
+        }
+        ui_text(stats[i], b);
+    }
+    lv_obj_set_hidden(ammo_box, doc.ammo == WOW_NONE); // no ammunition slot, or nothing in it
+    snprintf(b, sizeof b, "%d", doc.ammo);
+    ui_text(ammo, b);
+    card_color(ammo, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.ammo <= WOW_AMMO_LOW ? COL_WARN : COL_OK);
+
     snprintf(b, sizeof b, "%d:%02d:%02d%s", doc.seconds / 3600, doc.seconds / 60 % 60, doc.seconds % 60, doc.paused ? " paused" : "");
     ui_text(clock_l, b);
     wow_coins(c, sizeof c, doc.gold);
@@ -229,6 +256,74 @@ static void render(void)
         snprintf(b, sizeof b, "prices as of %s", c[0] == '0' ? c + 1 : c);
     }
     ui_text(prices, b);
+    lv_obj_set_hidden(mail, !doc.mail);
+}
+
+// A new document: when the fight began and ended, and the XP from before it.
+static void track(int64_t now)
+{
+    if (doc.combat && !fighting) {
+        fight_us = now;
+        over_us = 0;
+    } else if (!doc.combat && fighting) {
+        over_us = now;
+    }
+    fighting = doc.combat;
+    if (!doc.combat && !(over_us && now - over_us < WOW_AFTER_MS * 1000LL)) {
+        xp0 = doc.xp;
+        xp_max0 = doc.xp_max;
+        level0 = doc.level;
+        xp_known = true;
+    }
+}
+
+// The combat tile, in place of the two farming tiles while fighting and for WOW_AFTER_MS after.
+static void battle_draw(int64_t now)
+{
+    bool after = !doc.combat && over_us && now - over_us < WOW_AFTER_MS * 1000LL;
+    bool on = doc.combat || after;
+    lv_obj_set_hidden(mid, on);
+    lv_obj_set_hidden(battle, !on);
+    if (!on) {
+        return;
+    }
+    char b[96], c[24];
+    int secs = (int)(((after ? over_us : now) - fight_us) / 1000000);
+    snprintf(b, sizeof b, "%d:%02d", secs / 60, secs % 60);
+    ui_text(fight_clock, b);
+    ui_text(fight_title, after ? "Fight over" : "Fight");
+    card_color(fight_clock, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, after ? COL_TEXT : COL_BAD);
+    // The client hides the damage meter until the fight is over: a hint meanwhile, the figures after.
+    lv_obj_set_hidden(hint, after);
+    b[0] = '\0';
+    if (after && doc.dps > 0) {
+        snprintf(b, sizeof b, "%d dps", doc.dps);
+    }
+    ui_text(res_dps, b);
+    lv_obj_set_hidden(res_dps, !b[0]);
+    if (b[0]) {
+        thousands(c, sizeof c, doc.damage);
+        snprintf(b, sizeof b, "%s damage", c);
+    }
+    ui_text(res_damage, b);
+    lv_obj_set_hidden(res_damage, !b[0]);
+    long long earned = doc.level == level0 ? doc.xp - xp0 : xp_max0 - xp0 + doc.xp;
+    b[0] = '\0';
+    if (after && xp_known && earned > 0) {
+        thousands(c, sizeof c, earned);
+        snprintf(b, sizeof b, "+%s XP", c);
+    }
+    ui_text(res_xp, b);
+    lv_obj_set_hidden(res_xp, !b[0]);
+}
+
+// A dim caption over a figure in the largest type.
+static lv_obj_t *big(lv_obj_t *parent, lv_obj_t **caption)
+{
+    lv_obj_t *box = card_plain(parent, LV_FLEX_FLOW_COLUMN, 0);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    *caption = ui_label(box, font_text_17, COL_DIM);
+    return ui_label(box, font_text_48, COL_TEXT);
 }
 
 bool card_wow_online(void)
@@ -252,6 +347,7 @@ static void tick(lv_timer_t *t)
     }
     if (net_wow_take(&doc, &seen)) {
         have_doc = stale = true;
+        track(now);
     }
     if (!visible) {
         return;
@@ -260,6 +356,7 @@ static void tick(lv_timer_t *t)
         stale = false;
         render();
     }
+    battle_draw(now);
     int64_t age = net_wow_age_ms();
     bool fresh = have_doc && age >= 0 && age + doc.age_ms <= WOW_OFFLINE_MS;
     if (!fresh && now - visible_us < WOW_GRACE_MS * 1000LL) {
@@ -287,7 +384,8 @@ static void create(card_t *c)
         return;
     }
     owner = c;
-    have_doc = was_visible = beat = stale = false;
+    have_doc = was_visible = beat = stale = fighting = xp_known = false;
+    over_us = 0;
     net_wow_want(WOW_IDLE_POLL_MS);
     seen = 0;
     lv_obj_t *parent = c->box;
@@ -308,9 +406,12 @@ static void create(card_t *c)
     subzone = card_line(top, font_text_20, COL_DIM);
     lv_obj_set_flex_grow(subzone, 1);
     pill = ui_pill(top, COL_EDGE);
+    mail = ui_label(top, &lv_font_montserrat_28, COL_ACCENT); // the minimap envelope: auction sales land here
+    ui_text(mail, LV_SYMBOL_ENVELOPE);
+    lv_obj_set_hidden(mail, true);
     clock_l = ui_label(top, font_num_28, COL_TEXT);
 
-    lv_obj_t *mid = card_plain(root, LV_FLEX_FLOW_ROW, 6);
+    mid = card_plain(root, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_width(mid, LV_PCT(100));
     lv_obj_set_flex_grow(mid, 1);
 
@@ -340,6 +441,7 @@ static void create(card_t *c)
     rest_text = card_line(left, font_text_17, COL_ACCENT); // the rested fill's colour
     figure(left, "Gold earned", font_text_22, COL_TEXT, &gold, &gold_rate);
     figure(left, "Looted value", font_text_22, WOW_GOLD, &loot, &loot_rate);
+    last_fight = card_line(left, font_text_14, COL_DIM);
 
     lv_obj_t *right = tile(mid);
     lv_obj_set_height(right, LV_PCT(100));
@@ -358,6 +460,43 @@ static void create(card_t *c)
         lv_obj_set_hidden(rows[i].row, true);
     }
     more = card_line(right, font_text_12, COL_DIM);
+
+    battle = tile(root);
+    lv_obj_set_width(battle, LV_PCT(100));
+    lv_obj_set_flex_grow(battle, 1);
+    lv_obj_set_flex_flow(battle, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_gap(battle, 30, 0);
+    lv_obj_set_hidden(battle, true);
+    lv_obj_t *col = card_plain(battle, LV_FLEX_FLOW_COLUMN, 2);
+    lv_obj_set_size(col, 170, LV_SIZE_CONTENT);
+    static const char *const captions[8] = {"Strength", "Agility", "Stamina", "Intellect", "Spirit", "Attack", "Crit", "Armor"};
+    for (int i = 0; i < 8; i++) {
+        lv_obj_t *r = card_plain(col, LV_FLEX_FLOW_ROW, 0);
+        lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_t *cap = ui_label(r, font_text_16, COL_DIM);
+        lv_obj_set_width(cap, 96);
+        ui_text(cap, captions[i]);
+        // the five stats in the page's blue; attack red, crit gold, armor green
+        stats[i] = ui_label(r, font_text_20, i < 5 ? COL_ACCENT : i == 5 ? COL_BAD : i == 6 ? WOW_GOLD : COL_OK);
+    }
+    lv_obj_t *side = card_plain(battle, LV_FLEX_FLOW_COLUMN, 14);
+    lv_obj_set_height(side, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(side, 1);
+    lv_obj_t *bigs = card_plain(side, LV_FLEX_FLOW_ROW, 70);
+    lv_obj_set_size(bigs, LV_PCT(100), LV_SIZE_CONTENT);
+    fight_clock = big(bigs, &fight_title);
+    lv_obj_t *cap;
+    ammo = big(bigs, &cap);
+    ui_text(cap, "Ammo");
+    ammo_box = lv_obj_get_parent(ammo);
+    hint = card_line(side, font_text_17, COL_DIM);
+    ui_text(hint, "damage per second shows when the fight ends");
+    lv_obj_t *res = card_plain(side, LV_FLEX_FLOW_ROW, 36);
+    lv_obj_set_size(res, LV_PCT(100), LV_SIZE_CONTENT);
+    res_dps = ui_label(res, font_num_28, COL_BAD);
+    res_damage = ui_label(res, font_num_28, COL_TEXT);
+    res_xp = ui_label(res, font_num_28, COL_VIOLET);
 
     lv_obj_t *foot = tile(root);
     lv_obj_set_size(foot, LV_PCT(100), 40);

@@ -78,8 +78,8 @@ def document(state: dict, session: Session, prices, names: dict, now: float) -> 
                       "price": price, "value": value})
     items.sort(key=lambda i: (i["value"] is None, -(i["value"] or 0), -i["looted"], i["id"]))
     rate = session.per_hour(loot_value)
-    doc = {k: state[k] for k in ("level", "zone", "subzone", "combat", "dead", "resting", "mounted", "flying", "sticky",
-                                 "xp", "xp_max", "rested", "money", "bag_free", "bag_total", "durability")}
+    doc = {k: state[k] for k in ("level", "zone", "subzone", "combat", "dead", "resting", "mounted", "flying", "sticky", "mail",
+                                 "xp", "xp_max", "rested", "money", "bag_free", "bag_total", "durability", "dps", "damage", "stats", "ammo")}
     doc.update(last_update=int(now), session=session.snapshot(state, now), items=items[:SHOWN_ITEMS],
                more_items=max(0, len(items) - SHOWN_ITEMS), bag_value=bag_value, loot_value=loot_value,
                loot_value_per_hour=None if rate is None else round(rate),

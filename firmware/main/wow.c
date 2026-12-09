@@ -35,6 +35,19 @@ bool wow_parse(const char *json, size_t len, wow_t *out)
     out->mounted = js_yes(w, "mounted");
     out->sticky = js_yes(w, "sticky");
     out->flying = js_yes(w, "flying");
+    out->mail = js_yes(w, "mail");
+    out->dps = js_num(w, "dps");
+    out->ammo = (int)big_or_none(w, "ammo");
+    out->damage = js_big(w, "damage");
+    const cJSON *st = js_get(w, "stats");
+    static const char *const names[5] = {"strength", "agility", "stamina", "intellect", "spirit"};
+    for (int i = 0; i < 5; i++) {
+        out->stats[i] = js_num(st, names[i]);
+    }
+    out->attack_power = js_num(st, "attack_power");
+    out->armor = js_num(st, "armor");
+    const cJSON *crit = js_get(st, "crit");
+    out->crit = cJSON_IsNumber(crit) ? (float)crit->valuedouble : 0;
     js_str(out->zone, sizeof out->zone, w, "zone");
     js_str(out->subzone, sizeof out->subzone, w, "subzone");
     const cJSON *s = js_get(w, "session");
