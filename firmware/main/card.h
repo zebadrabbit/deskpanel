@@ -32,6 +32,7 @@ extern const card_type_t card_gpu, card_pool, card_alerts, card_dots, card_board
 extern const card_type_t card_number, card_gauge, card_bars, card_status, card_graph; // general: values(), no update()
 extern const card_type_t card_light, card_profile; // Home Assistant lights: values(), and their own touches
 extern const card_type_t card_wow;
+extern const card_type_t card_button; // runs an action on the desk's PC (the Companion): values(), its own touch
 bool card_wow_online(void); // a WoW card is on the panel and its feed is fresh
 bool card_wow_sticky(void); // ... and the player asked for the panel to stay on it (/dpl auto) // World of Warcraft farming stats: its own feed (net_wow_take), fills a tab
 
@@ -39,5 +40,6 @@ bool card_wow_sticky(void); // ... and the player asked for the panel to stay on
 void card_acts_start(void);                // start reading it (each such card's create(); once is enough)
 const char *card_act_error(int status);    // a failed request's toast text (a static buffer for the odd status)
 void card_profile_result(const char *id, const char *action, int status); // card_profile.c: "apply" / "save" came back
+void card_button_result(const char *id, int status);                       // card_button.c: "press" came back
 
 void nas_alerts_sheet(const panel_t *p); // card_alerts.c: every alert in full (tap alert-details); p may be NULL

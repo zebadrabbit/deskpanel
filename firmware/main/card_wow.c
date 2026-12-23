@@ -2,10 +2,16 @@
 // (wow/README.md), through GET /api/v1/wow, which it asks the net task to poll only while its tab is on screen.
 //   top     level, zone and subzone, a state pill, the session's clock; the tile's edge beats red while in combat
 //   left    the XP bar with rested XP behind it, gold earned and looted value, each with a rate;
+//           every sum of money in its coins' colours: gold, silver grey, copper brown
 //   combat  one tile in place of left and right: the stats, the fight's clock, the ammunition; for WOW_AFTER_MS
-//           after the fight, its damage per second, damage and the XP it earned (Forever hides those in combat)
-//   right   what's for sale in the bags: have, price each, pile value, looted this session and per hour
-//   bottom  bag space (amber at WOW_BAGS_LOW or fewer), bag value, purse, durability, how old the prices are
+//           after the fight, its damage per second, damage and the XP it earned (Forever hides those in combat);
+//           under them the session's fights as a graph (damage per second, the average across it) and how the
+//           last one did against the one before, green for more and red for less
+//   right   what's for sale in the bags: have, price each, pile value, looted this session and per hour.
+//           A tap swaps it for the professions, and back: each one's level against its cap as a bar, what a lure
+//           or a racial adds, and the points gained this session; yellow and "at cap" once level meets cap
+//   bottom  bag space (yellow at WOW_BAGS_LOW or fewer, red when full), bag value, purse, durability (yellow at
+//           WOW_DUR_WARN or under, red at WOW_DUR_BAD or under), how old the prices are
 // With no fresh data for WOW_OFFLINE_MS the page dims under "WoW offline".
 #include <stdio.h>
 #include <string.h>
@@ -20,11 +26,21 @@
 #define WOW_IDLE_POLL_MS 10000 // off screen: only to know whether the game is running (the tour asks)
 #define WOW_GRACE_MS   2500 // after the tab comes on screen: time for the first answer before saying "offline"
 #define WOW_BAGS_LOW   4
-#define WOW_DUR_LOW    20   // percent: durability turns amber at or under it
+#define WOW_DUR_WARN   70   // percent: durability turns yellow at or under it
+#define WOW_DUR_BAD    40   // ... and red
 #define WOW_ROWS       8    // item rows that fit at 16 px
 #define WOW_GOLD       0xe3b341
+#define WOW_SILVER     0xb4bcc6
+#define WOW_COPPER     0xc27c4e
+#define WOW_YELLOW     0xf2cc0c // a warning: brighter than COL_WARN, which sits too near the gold
 #define WOW_AFTER_MS   8000 // the fight's summary stays this long
-#define WOW_AMMO_LOW   200  // the ammunition count turns amber at or under it
+#define WOW_AMMO_LOW   200  // the ammunition count turns yellow at or under it
+#define WOW_AMMO_BAD   50   // ... and red
+#define PROF_NAME_W    176  // "Leatherworking" at 20 px
+#define PROF_LEVEL_W   92   // "300 / 300"
+#define PROF_BONUS_W   40   // "+75", and its caption
+#define PROF_GAIN_W    54   // "at cap"
+#define PROF_BAR_H     14
 #define LEFT_W         220
 #define XP_W           (LEFT_W - 24) // the left tile's inner width: the XP bar's
 #define XP_H           24
@@ -33,12 +49,23 @@ typedef struct {
     lv_obj_t *row, *name, *have, *each, *pile, *looted, *rate;
 } wow_row_t;
 
+typedef struct {
+    lv_obj_t *row, *name, *fill, *level, *bonus, *gain;
+    int pct; // the bar's fill as drawn: set only on a change
+} prof_row_t;
+
 static card_t *owner; // one WoW card: a second would only repeat it
 static lv_obj_t *root, *message, *top;
 static lv_obj_t *level, *zone, *subzone, *pill;
 static lv_obj_t *xp_title, *xp_fill, *xp_rested, *xp_text, *rest_text, *clock_l, *gold, *gold_rate, *loot, *loot_rate;
 static wow_row_t rows[WOW_ROWS];
+static prof_row_t prof_rows[WOW_PROFS];
+static lv_obj_t *bag_view, *prof_view, *prof_none; // the right tile's two views
+static bool show_profs; // which one a tap chose: kept through a layout rebuild, back to the bags after a restart
 static lv_obj_t *mid, *battle, *last_fight, *stats[8], *fight_title, *fight_clock, *ammo, *ammo_box, *hint, *res_dps, *res_damage, *res_xp;
+static lv_obj_t *hist, *hist_title, *trend, *chart; // the session's fights: shown from the second one on
+static int32_t hist_y[2][CARD_PTS];                 // the chart's lines: each fight, and the average
+static int shown_fights[WOW_FIGHTS], shown_n;       // what the chart holds: it's redrawn only on a change
 static bool fighting, xp_known;
 static int64_t fight_us, over_us; // when the fight on show began; when it ended (0: still on, or none yet)
 static long long xp0, xp_max0;    // the XP before the fight, for what it earned
@@ -62,6 +89,7 @@ static lv_obj_t *tile(lv_obj_t *parent)
 static lv_obj_t *cell(lv_obj_t *parent, const lv_font_t *font, uint32_t color, int w)
 {
     lv_obj_t *l = ui_label(parent, font, color);
+    lv_label_set_recolor(l, true); // money: coins_text()
     lv_obj_set_width(l, w);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_CLIP);
@@ -88,7 +116,9 @@ static lv_obj_t *pair(lv_obj_t *parent, const char *caption, uint32_t color)
     lv_obj_set_size(p, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     ui_text(ui_label(p, font_text_14, COL_DIM), caption);
-    return ui_label(p, font_text_16, color);
+    lv_obj_t *l = ui_label(p, font_text_16, color);
+    lv_label_set_recolor(l, true);
+    return l;
 }
 
 // A dim caption line, then a row: the value and, after it, its dim per-hour rate.
@@ -100,6 +130,8 @@ static void figure(lv_obj_t *parent, const char *caption, const lv_font_t *font,
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     *value = ui_label(r, font, color);
     *rate = ui_label(r, font_text_14, COL_DIM);
+    lv_label_set_recolor(*value, true);
+    lv_label_set_recolor(*rate, true);
 }
 
 static void thousands(char *buf, size_t n, long long v) // 13329 -> "13.3k": the XP line is narrow
@@ -111,20 +143,37 @@ static void thousands(char *buf, size_t n, long long v) // 13329 -> "13.3k": the
     }
 }
 
+// wow_coins()'s text as recolor text, each coin in its metal's colour: "#e3b341 12g# #b4bcc6 34s#".
+// A minus sign stays outside, in the label's own colour.
+static void coins_text(char *buf, size_t n, long long copper)
+{
+    char plain[24], *p = plain;
+    wow_coins(plain, sizeof plain, copper);
+    int o = snprintf(buf, n, "%s", *p == '-' ? "-" : "");
+    p += *p == '-';
+    while (*p && o < (int)n) {
+        int len = (int)strcspn(p, " ");
+        char unit = p[len - 1];
+        o += snprintf(buf + o, n - o, "%s#%06x %.*s#", o > 1 ? " " : "",
+                      (unsigned)(unit == 'g' ? WOW_GOLD : unit == 's' ? WOW_SILVER : WOW_COPPER), len, p);
+        p += len + (p[len] == ' ');
+    }
+}
+
 static void coins_or_dash(lv_obj_t *l, long long copper)
 {
-    char b[24] = "\xe2\x80\x94"; // an em dash: no price
+    char b[64] = "\xe2\x80\x94"; // an em dash: no price
     if (copper != WOW_NONE) {
-        wow_coins(b, sizeof b, copper);
+        coins_text(b, sizeof b, copper);
     }
     ui_text(l, b);
 }
 
 static void rate_text(lv_obj_t *l, long long per_hour, bool has)
 {
-    char b[32] = "", c[24];
+    char b[80] = "", c[64];
     if (has) {
-        wow_coins(c, sizeof c, per_hour);
+        coins_text(c, sizeof c, per_hour);
         snprintf(b, sizeof b, "%s/hr", c);
     }
     ui_text(l, b);
@@ -139,7 +188,7 @@ static void set_width(lv_obj_t *o, int w) // only on a change: every set is a re
 
 static void render(void)
 {
-    char b[64], c[24], d[24];
+    char b[96], c[64], d[24];
     snprintf(b, sizeof b, "%d", doc.level);
     ui_text(level, b);
     ui_text(zone, doc.zone);
@@ -188,16 +237,43 @@ static void render(void)
         }
         ui_text(stats[i], b);
     }
+    if (doc.nfights != shown_n || memcmp(doc.fights, shown_fights, sizeof shown_fights)) {
+        shown_n = doc.nfights;
+        memcpy(shown_fights, doc.fights, sizeof shown_fights);
+        int n = doc.nfights, peak = 0, low = n ? doc.fights[0] : 0;
+        long long sum = 0;
+        for (int i = 0; i < n; i++) {
+            sum += doc.fights[i];
+            peak = doc.fights[i] > peak ? doc.fights[i] : peak;
+            low = doc.fights[i] < low ? doc.fights[i] : low;
+        }
+        int span = peak > low ? peak - low : 1;
+        lv_obj_set_hidden(hist, n < 2); // one fight is a dot, and has nothing to be compared with
+        if (n >= 2) {
+            int avg = (int)(sum / n), d = doc.fights[n - 1] - doc.fights[n - 2];
+            for (int i = 0; i < CARD_PTS; i++) { // the weakest fight at 4 of the plot's 63, the best at 60: the changes show
+                hist_y[0][i] = i < n ? 4 + (int32_t)((long long)(doc.fights[i] - low) * 56 / span) : LV_CHART_POINT_NONE;
+                hist_y[1][i] = i < n ? 4 + (int32_t)((long long)(avg - low) * 56 / span) : LV_CHART_POINT_NONE;
+            }
+            lv_chart_set_point_count(chart, n); // the fights so far across the whole width
+            lv_chart_refresh(chart);
+            snprintf(b, sizeof b, "DPS, last %d fights \xc2\xb7 average %d", n, avg);
+            ui_text(hist_title, b);
+            snprintf(b, sizeof b, "last fight %+d dps", d);
+            ui_text(trend, b);
+            card_color(trend, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, d > 0 ? COL_OK : d < 0 ? COL_BAD : COL_DIM);
+        }
+    }
     lv_obj_set_hidden(ammo_box, doc.ammo == WOW_NONE); // no ammunition slot, or nothing in it
     snprintf(b, sizeof b, "%d", doc.ammo);
     ui_text(ammo, b);
-    card_color(ammo, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.ammo <= WOW_AMMO_LOW ? COL_WARN : COL_OK);
+    card_color(ammo, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.ammo <= WOW_AMMO_BAD ? COL_BAD : doc.ammo <= WOW_AMMO_LOW ? WOW_YELLOW : COL_OK);
 
     snprintf(b, sizeof b, "%d:%02d:%02d%s", doc.seconds / 3600, doc.seconds / 60 % 60, doc.seconds % 60, doc.paused ? " paused" : "");
     ui_text(clock_l, b);
-    wow_coins(c, sizeof c, doc.gold);
+    coins_text(c, sizeof c, doc.gold);
     snprintf(b, sizeof b, "%s%s", doc.gold > 0 ? "+" : "", c);
-    ui_text(gold, b);
+    ui_text(gold, b); // the sign in green or red, the coins in their own colours
     card_color(gold, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.gold > 0 ? COL_OK : doc.gold < 0 ? COL_BAD : COL_TEXT);
     rate_text(gold_rate, doc.gold_per_hour, doc.has_rate);
     coins_or_dash(loot, doc.loot_value);
@@ -236,9 +312,44 @@ static void render(void)
     }
     ui_text(more, b);
 
+    for (int i = 0; i < WOW_PROFS; i++) {
+        prof_row_t *r = &prof_rows[i];
+        const wow_prof_t *p = &doc.profs[i];
+        lv_obj_set_hidden(r->row, i >= doc.nprofs);
+        if (i >= doc.nprofs) {
+            continue;
+        }
+        // A cap for training can't be told from the last one: a finished profession reads "at cap" too.
+        bool capped = p->max > 0 && p->rank >= p->max;
+        int pct = capped ? 100 : p->max > 0 ? p->rank * 100 / p->max : 0;
+        ui_text(r->name, p->name);
+        if (pct != r->pct) {
+            r->pct = pct;
+            lv_obj_set_width(r->fill, LV_PCT(pct));
+        }
+        card_color(r->fill, LV_STYLE_BG_COLOR, LV_PART_MAIN, capped ? WOW_YELLOW : COL_ACCENT);
+        snprintf(b, sizeof b, "%d / %d", p->rank, p->max);
+        ui_text(r->level, b);
+        card_color(r->level, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, capped ? WOW_YELLOW : COL_TEXT);
+        b[0] = '\0';
+        if (p->bonus > 0) {
+            snprintf(b, sizeof b, "+%d", p->bonus);
+        }
+        ui_text(r->bonus, b);
+        b[0] = '\0';
+        if (capped) {
+            snprintf(b, sizeof b, "at cap");
+        } else if (p->gained > 0) {
+            snprintf(b, sizeof b, "+%d", p->gained);
+        }
+        ui_text(r->gain, b);
+        card_color(r->gain, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, capped ? WOW_YELLOW : COL_OK);
+    }
+    lv_obj_set_hidden(prof_none, doc.nprofs > 0);
+
     snprintf(b, sizeof b, "%d / %d free", doc.bag_free, doc.bag_total);
     ui_text(bags, b);
-    card_color(bags, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.bag_free <= WOW_BAGS_LOW ? COL_WARN : COL_TEXT);
+    card_color(bags, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.bag_free <= 0 ? COL_BAD : doc.bag_free <= WOW_BAGS_LOW ? WOW_YELLOW : COL_TEXT);
     coins_or_dash(bag_value, doc.bag_value);
     coins_or_dash(purse, doc.money);
     snprintf(b, sizeof b, "\xe2\x80\x94");
@@ -246,7 +357,8 @@ static void render(void)
         snprintf(b, sizeof b, "%d%%", doc.durability);
     }
     ui_text(dura, b);
-    card_color(dura, LV_STYLE_TEXT_COLOR, LV_PART_MAIN, doc.durability != WOW_NONE && doc.durability <= WOW_DUR_LOW ? COL_WARN : COL_TEXT);
+    card_color(dura, LV_STYLE_TEXT_COLOR, LV_PART_MAIN,
+               doc.durability == WOW_NONE || doc.durability > WOW_DUR_WARN ? COL_TEXT : doc.durability > WOW_DUR_BAD ? WOW_YELLOW : COL_BAD);
     b[0] = '\0';
     if (doc.prices_as_of > 0) {
         time_t t = (time_t)doc.prices_as_of;
@@ -326,6 +438,14 @@ static lv_obj_t *big(lv_obj_t *parent, lv_obj_t **caption)
     return ui_label(box, font_text_48, COL_TEXT);
 }
 
+// A tap on the right tile: the bags list, or the professions.
+static void on_swap(lv_event_t *e)
+{
+    show_profs = !show_profs;
+    lv_obj_set_hidden(bag_view, show_profs);
+    lv_obj_set_hidden(prof_view, !show_profs);
+}
+
 bool card_wow_online(void)
 {
     int64_t age = net_wow_age_ms();
@@ -385,6 +505,7 @@ static void create(card_t *c)
     }
     owner = c;
     have_doc = was_visible = beat = stale = fighting = xp_known = false;
+    shown_n = -1;
     over_us = 0;
     net_wow_want(WOW_IDLE_POLL_MS);
     seen = 0;
@@ -446,9 +567,12 @@ static void create(card_t *c)
     lv_obj_t *right = tile(mid);
     lv_obj_set_height(right, LV_PCT(100));
     lv_obj_set_flex_grow(right, 1);
-    lv_obj_set_style_pad_gap(right, 3, 0);
+    lv_obj_set_clickable(right, true); // nothing inside it is: a tap anywhere on it swaps its views
+    lv_obj_add_event_cb(right, on_swap, LV_EVENT_SHORT_CLICKED, NULL);
+    bag_view = card_plain(right, LV_FLEX_FLOW_COLUMN, 3);
+    lv_obj_set_size(bag_view, LV_PCT(100), LV_SIZE_CONTENT);
     wow_row_t head;
-    make_row(&head, right, font_text_12, COL_DIM);
+    make_row(&head, bag_view, font_text_12, COL_DIM);
     ui_text(head.name, "In your bags");
     ui_text(head.have, "have");
     ui_text(head.each, "each");
@@ -456,10 +580,54 @@ static void create(card_t *c)
     ui_text(head.looted, "looted");
     ui_text(head.rate, "/hr");
     for (int i = 0; i < WOW_ROWS; i++) {
-        make_row(&rows[i], right, font_text_16, COL_TEXT);
+        make_row(&rows[i], bag_view, font_text_16, COL_TEXT);
         lv_obj_set_hidden(rows[i].row, true);
     }
-    more = card_line(right, font_text_12, COL_DIM);
+    more = card_line(bag_view, font_text_12, COL_DIM);
+
+    prof_view = card_plain(right, LV_FLEX_FLOW_COLUMN, 6);
+    lv_obj_set_size(prof_view, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_t *prof_head = card_plain(prof_view, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_size(prof_head, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_t *prof_title = card_line(prof_head, font_text_12, COL_DIM);
+    lv_obj_set_flex_grow(prof_title, 1);
+    ui_text(prof_title, "Professions");
+    ui_text(cell(prof_head, font_text_12, COL_DIM, PROF_LEVEL_W), "level");
+    ui_text(cell(prof_head, font_text_12, COL_DIM, PROF_BONUS_W), "bonus");
+    ui_text(cell(prof_head, font_text_12, COL_DIM, PROF_GAIN_W), "session");
+    prof_none = card_line(prof_view, font_text_16, COL_DIM);
+    ui_text(prof_none, "No professions yet");
+    for (int i = 0; i < WOW_PROFS; i++) {
+        prof_row_t *r = &prof_rows[i];
+        r->row = card_plain(prof_view, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_size(r->row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_align(r->row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        r->name = card_line(r->row, font_text_20, COL_TEXT);
+        lv_obj_set_width(r->name, PROF_NAME_W);
+        lv_obj_t *track = lv_obj_create(r->row); // the level against its cap
+        lv_obj_remove_style_all(track);
+        lv_obj_set_height(track, PROF_BAR_H);
+        lv_obj_set_flex_grow(track, 1);
+        lv_obj_set_style_bg_color(track, lv_color_hex(COL_EDGE), 0);
+        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(track, PROF_BAR_H / 2, 0);
+        lv_obj_set_style_clip_corner(track, true, 0);
+        lv_obj_set_clickable(track, false);
+        r->fill = lv_obj_create(track);
+        lv_obj_remove_style_all(r->fill);
+        lv_obj_set_size(r->fill, 0, PROF_BAR_H);
+        lv_obj_set_style_bg_color(r->fill, lv_color_hex(COL_ACCENT), 0);
+        lv_obj_set_style_bg_opa(r->fill, LV_OPA_COVER, 0);
+        lv_obj_set_clickable(r->fill, false);
+        r->pct = 0;
+        r->level = cell(r->row, font_text_20, COL_TEXT, PROF_LEVEL_W);
+        r->bonus = cell(r->row, font_text_16, COL_OK, PROF_BONUS_W);
+        r->gain = cell(r->row, font_text_16, COL_OK, PROF_GAIN_W);
+        lv_obj_set_hidden(r->row, true);
+    }
+    ui_text(card_line(prof_view, font_text_12, COL_DIM), "tap for the bags");
+    lv_obj_set_hidden(bag_view, show_profs);
+    lv_obj_set_hidden(prof_view, !show_profs);
 
     battle = tile(root);
     lv_obj_set_width(battle, LV_PCT(100));
@@ -480,7 +648,7 @@ static void create(card_t *c)
         // the five stats in the page's blue; attack red, crit gold, armor green
         stats[i] = ui_label(r, font_text_20, i < 5 ? COL_ACCENT : i == 5 ? COL_BAD : i == 6 ? WOW_GOLD : COL_OK);
     }
-    lv_obj_t *side = card_plain(battle, LV_FLEX_FLOW_COLUMN, 14);
+    lv_obj_t *side = card_plain(battle, LV_FLEX_FLOW_COLUMN, 10);
     lv_obj_set_height(side, LV_SIZE_CONTENT);
     lv_obj_set_flex_grow(side, 1);
     lv_obj_t *bigs = card_plain(side, LV_FLEX_FLOW_ROW, 70);
@@ -497,6 +665,16 @@ static void create(card_t *c)
     res_dps = ui_label(res, font_num_28, COL_BAD);
     res_damage = ui_label(res, font_num_28, COL_TEXT);
     res_xp = ui_label(res, font_num_28, COL_VIOLET);
+    hist = card_plain(side, LV_FLEX_FLOW_COLUMN, 4);
+    lv_obj_set_size(hist, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_hidden(hist, true);
+    lv_obj_t *cap_row = card_head(hist);
+    hist_title = card_line(cap_row, font_text_14, COL_DIM);
+    lv_obj_set_flex_grow(hist_title, 1);
+    trend = ui_label(cap_row, font_text_17, COL_DIM);
+    chart = card_plot(hist, hist_y, 2);
+    lv_obj_set_flex_grow(chart, 0);
+    lv_obj_set_height(chart, 72); // what the figures above leave of the tile
 
     lv_obj_t *foot = tile(root);
     lv_obj_set_size(foot, LV_PCT(100), 40);

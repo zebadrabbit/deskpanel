@@ -12,7 +12,7 @@ import (
 // The WoW page's document is small on purpose: the panel parses it whole.
 const wowMaxBody = 4096
 
-// wowFeed keeps the newest document the WoW bridge (wow/bridge) posted, and when. The bridge is the one
+// wowFeed keeps the newest document the WoW bridge (companion/bridge.py) posted, and when. The bridge is the one
 // source that pushes: it runs on the gaming PC and reads the game's screen, so there is nothing to poll.
 type wowFeed struct {
 	mu  sync.Mutex

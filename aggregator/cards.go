@@ -531,10 +531,11 @@ func encodeCards(cards map[string]cardOut) []byte {
 
 // cardsDoc builds the /api/v1/cards document from cached values only. pr is nil
 // when PROMETHEUS_URL is unset.
-func cardsDoc(l Layout, pr promReader, h *gpuHistory) []byte { return cardsDocWith(l, pr, h, nil) }
+func cardsDoc(l Layout, pr promReader, h *gpuHistory) []byte { return cardsDocWith(l, pr, h, nil, nil) }
 
-// cardsDocWith is cardsDoc with the light and profile cards' entries, from lt's last reads (nil: they get none).
-func cardsDocWith(l Layout, pr promReader, h *gpuHistory, lt *lights) []byte {
+// cardsDocWith is cardsDoc with the light and profile cards' entries, from lt's last reads, and the button cards',
+// from the PC Companion's last sync (nil: they get none).
+func cardsDocWith(l Layout, pr promReader, h *gpuHistory, lt *lights, cp *companion) []byte {
 	cards := map[string]cardOut{}
 	for _, t := range l.Tabs {
 		for _, c := range t.Cards {
@@ -548,6 +549,8 @@ func cardsDocWith(l Layout, pr promReader, h *gpuHistory, lt *lights) []byte {
 			case lt != nil && c.Type == "light":
 				e, _ := c.lightEntity()
 				cards[c.ID] = lightCard(lt.ctl.state(e))
+			case cp != nil && c.Type == "button":
+				cards[c.ID] = buttonCard(c, cp)
 			case lt != nil && c.Type == "profile":
 				cards[c.ID] = cardOut{}
 				if !lt.prof.has(c.ID) {

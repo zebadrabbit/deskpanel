@@ -195,6 +195,19 @@ func alertmanagerNotes(body []byte) ([][3]string, error) {
 	return out, nil
 }
 
+// since returns the notes newer than id, oldest first: the PC's Companion keeps them in its log.
+func (n *notifier) since(id int) []note {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := []note{}
+	for _, nt := range n.notes {
+		if nt.ID > id {
+			out = append(out, nt)
+		}
+	}
+	return out
+}
+
 // markRead marks every note up to and including id as read (the panel's OK / opening its log).
 func (n *notifier) markRead(id int) {
 	n.mu.Lock()

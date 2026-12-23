@@ -493,6 +493,8 @@ func edCard(typ, size, extra string) string {
 		c += `,"value":{"ha":"light.desk"}`
 	case typ == "profile":
 		c += `,"title":"Morning"`
+	case typ == "button":
+		c += `,"value":{"action":"obs"}`
 	case contains(generalTypes, typ):
 		c += `,"value":"cpu"`
 	}

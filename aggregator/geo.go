@@ -30,6 +30,14 @@ func newView(lat, lon float64, z int) view {
 	return view{z, x - frameW/2, y - frameH/2}
 }
 
+// bounds3857 is the frame's box in Web-Mercator metres (EPSG:3857), as a WMS request wants it:
+// west, south, east, north.
+func (v view) bounds3857() (x0, y0, x1, y1 float64) {
+	const half = 20037508.342789244 // half the world's width
+	w := world(v.z)
+	return (v.x0/w*2 - 1) * half, (1 - (v.y0+frameH)/w*2) * half, ((v.x0+frameW)/w*2 - 1) * half, (1 - v.y0/w*2) * half
+}
+
 // px converts lat/lon to frame pixels (may fall outside the frame).
 func (v view) px(lat, lon float64) (x, y float64) {
 	x, y = mercator(lat, lon, v.z)

@@ -109,7 +109,7 @@ static uint32_t panel_seq;
 // POSTs the UI asks for: UI -> net task; results of card dones: net task -> UI.
 typedef struct {
     char kind;    // 'd' = mark card done, 'r' = notes read up to id, 'a' = fetch weather alert id, 'w' = photo work,
-    char id[24];  // 'l' = light card id + arg, 'p' = profile card id + arg
+    char id[24];  // 'l' = light card id + arg, 'p' = profile card id + arg, 'b' = button card id + "press"
     char arg[16]; // 'l' / 'p': the action ("toggle", "bri/15", "color/blue", "apply", "save")
 } req_t;
 static QueueHandle_t req_q, result_q, act_q; // act_q: results of 'l' and 'p' (result_q is the board card's)
@@ -865,6 +865,7 @@ static bool request(char kind, const char *id, const char *arg)
 bool net_mark_done(const char *card_id) { return request('d', card_id, ""); }
 bool net_light(const char *card_id, const char *action) { return request('l', card_id, action); }
 bool net_profile(const char *card_id, const char *action) { return request('p', card_id, action); }
+bool net_button(const char *card_id) { return request('b', card_id, "press"); }
 bool net_act_result(net_act_t *out) { return act_q && xQueueReceive(act_q, out, 0) == pdTRUE; }
 
 bool net_mark_read(int upto)
@@ -1497,8 +1498,8 @@ static void serve(const req_t *q, bool up)
         return;
     }
     char path[80]; // the longest: /api/v1/profiles/ + 23 + / + 15
-    if (q->kind == 'l' || q->kind == 'p') {
-        snprintf(path, sizeof path, "/api/v1/%s/%s/%s", q->kind == 'l' ? "lights" : "profiles", q->id, q->arg);
+    if (q->kind == 'l' || q->kind == 'p' || q->kind == 'b') {
+        snprintf(path, sizeof path, "/api/v1/%s/%s/%s", q->kind == 'l' ? "lights" : q->kind == 'p' ? "profiles" : "buttons", q->id, q->arg);
     } else {
         snprintf(path, sizeof path, q->kind == 'd' ? "/api/v1/planka/cards/%s/done" : "/api/v1/notify/%s/read", q->id);
     }
@@ -1512,7 +1513,8 @@ static void serve(const req_t *q, bool up)
         strlcpy(r.card_id, q->id, sizeof r.card_id);
         strlcpy(r.action, q->arg, sizeof r.action);
         xQueueSend(act_q, &r, 0); // full (nobody reading): dropped, and the card's own 10 s timeout tidies up
-        cx_soon_us = esp_timer_get_time() + 1500 * 1000LL; // the aggregator has re-read the light by then
+        // the aggregator has re-read the light by then; a button's new state came in with its answer
+        cx_soon_us = esp_timer_get_time() + (q->kind == 'b' ? 200 : 1500) * 1000LL;
     }
 }
 

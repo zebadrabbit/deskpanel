@@ -42,7 +42,7 @@ section `stale` and keeps serving the old data; nothing ever blocks the device's
 | Planka | `planka.boards` | 30 s | Planka 2.x REST as the `deskpanel` user |
 | Notifications | `notify.notes` | 1 s (+ on change) | log fed by `POST /api/v1/notify` and the event watcher, saved to `NOTES_FILE` (see [Notifications](#notifications)) |
 | Conditions | `weather.now` | 10 min | Open-Meteo forecast API at `WEATHER_LAT`/`WEATHER_LON` |
-| Radar | `weather.frames` | 150 s | IEM NEXRAD N0Q composites over an OpenStreetMap base map (darkened on the server) (see [Weather](#weather)) |
+| Radar | `weather.frames` | 150 s | radar pictures from the first source that answers (IEM's NEXRAD N0Q composites, then NOAA's MRMS mosaic from two services) over an OpenStreetMap base map (darkened on the server) (see [Weather](#weather)) |
 | NWS alerts | `weather.alerts` | 1 min | `api.weather.gov` `/alerts/active`, `status=actual` only |
 | Astro | its own route | 1 min (times, phase, overhead), 2 min (sky picture) | worked out here from `WEATHER_LAT`/`WEATHER_LON` and the star data in `skydata/`; no network (see [Astronomical clock](#astronomical-clock)) |
 
@@ -129,6 +129,7 @@ Custom App → Install via YAML, or the `midclt` line in the file). The NVIDIA r
 |----------|-|
 | `PANEL_TOKEN` | bearer token the device sends. `openssl rand -hex 24` |
 | `WOW_TOKEN` | bearer token the WoW bridge posts with (`POST /api/v1/wow`; the panel reads it back from `GET /api/v1/wow` with `PANEL_TOKEN`). Empty = the WoW page's input is off. See [the WoW page](../wow/README.md) |
+| `COMPANION_TOKEN` | bearer token the PC's [Companion](../companion/README.md) syncs with (`POST /api/v1/companion/sync`): it tells the server which actions the PC offers and collects the presses of `button` cards (`POST /api/v1/buttons/<card>/press`, sent by the panel with `PANEL_TOKEN`). A press carries only an action's id; what it does is set on the PC. Empty = buttons read "PC offline" |
 | `NOTIFY_TOKEN` | bearer token for senders of panel notifications (`POST /api/v1/notify`). Separate so a notifier can't mark cards done. Empty = notifications off |
 | `EDITOR_TOKEN` | password for the screen editor at `/editor/`. At least 12 characters and different from `PANEL_TOKEN` and `NOTIFY_TOKEN`, or the editor stays off (`openssl rand -hex 16`). Empty = off |
 | `LISTEN` | `<LAN address>:8088`. Bind the LAN address, not `:8088`, to keep the API off the tailnet |
@@ -141,6 +142,7 @@ Custom App → Install via YAML, or the `midclt` line in the file). The NVIDIA r
 | `PLANKA_URL`, `PLANKA_USER`, `PLANKA_PASSWORD` | the `deskpanel` Planka user. **Boards it is a member of are the boards on the panel** (up to 6, by name). Give it editor membership so Done can move cards |
 | `WEATHER_LAT`, `WEATHER_LON` | decimal degrees the radar centres on and alerts are looked up for (US only), and the astronomical clock's location. Latitude -85 to 85, longitude -180 to 180; anything else stops the aggregator with a message. **Empty `WEATHER_LAT` turns weather and the clock's sky off** (their routes answer 404) |
 | `WEATHER_ZOOM` | radar zoom level, 2 to 19, default `8`; anything else stops the aggregator with a message |
+| `WEATHER_RADAR` | the radar's sources, best first, default `iem,mrms,nowcoast` (see [Weather](#weather)). Leave one out to never use it; an unknown name stops the aggregator with a message |
 | `WEATHER_UA` | `User-Agent` for NWS and the tile servers; NWS asks for contact info in it. Default `deskpanel` |
 | `WEATHER_CACHE` | directory for cached base-map tiles; compose sets `/data/weather` (the `notes` volume). Empty = no disk cache |
 | `TZ` | time zone for the times in alert notes ("until 3:30 PM") and the clock's sunrise, sunset and day/night ring, e.g. `America/Chicago`. Unset = UTC. Keep it the same zone as the panel's `DESKPANEL_TZ`. Reaches the container through `env_file`; the binary embeds the zone database |
@@ -392,7 +394,7 @@ current layout, and only with what is listed here.
 
 A `switch.` entity gets `switch/toggle`, `switch/turn_on`, `switch/turn_off` with only its `entity_id`. Colours:
 `soft` 2700 K, `neutral` 4000 K, `cool` 6000 K (the light needs 2); `red` 0/100, `amber` 35/100, `green` 120/100,
-`blue` 240/100, `magenta` 300/100 as hue/saturation (it needs 4). The table is `lightColors`, served to the editor as
+`cyan` 180/100, `blue` 240/100, `magenta` 300/100 as hue/saturation (it needs 4). The table is `lightColors`, served to the editor as
 `sources.colors`.
 
 Answers: **204** done. **400** a brightness that isn't 0 to 100. **404** `no light card '<id>'` / `no profile card
@@ -603,7 +605,27 @@ minutes. The in-view fetch asks only for the states the map touches (`area=`), a
 touches none. It has its own 5 s timeout so it can't delay the home alerts.
 
 Radar: `WEATHER_ZOOM` picks the tile zoom; the base map is fetched once and cached (in memory, and in
-`WEATHER_CACHE` on disk), and each poll adds any new IEM frame, keeping five 5 minutes apart.
+`WEATHER_CACHE` on disk), and each poll adds any new frame, keeping five 5 minutes apart.
+
+The radar has three sources and uses the first in `WEATHER_RADAR` that answers:
+
+| Name | Source | |
+|------|--------|-|
+| `iem` | Iowa Environmental Mesonet (Iowa State University), NEXRAD N0Q composites as map tiles | a new picture every 5 minutes |
+| `mrms` | NOAA's NCEP GeoServer (`opengeo.ncep.noaa.gov`), the MRMS quality-controlled base reflectivity mosaic, over WMS | a scan every 2 minutes |
+| `nowcoast` | NOAA's nowCOAST (`nowcoast.noaa.gov`), the same mosaic from another office's servers, over WMS | a scan every 4 minutes |
+
+- **Rolling over.** A source that fails two polls in a row (about 5 minutes) is set aside for 10 minutes and the
+  next one in the list is asked. A single failed poll changes nothing: these services all have short hiccups.
+- **Rolling back.** Every 10 minutes a better source than the one in use gets a quick look (5 seconds), and
+  takes over again as soon as it answers.
+- **Messages.** The panel gets a note when the frames start coming from another source
+  (`Radar: Iowa State isn't answering. Now from NOAA MRMS.`), when the better one is back
+  (`Radar: back on Iowa State.`), and once when none answers (`Radar: no source is answering. The map is
+  frozen.`). The aggregator's log has those and each attempt.
+- **What differs.** The two NOAA sources draw the same echoes in NOAA's colours, which differ a little from
+  IEM's, and their frames carry the scans' own times (`7:10:44`, not `7:10:00`). From them the radar keeps the
+  first scan at or after each 5-minute mark, so the panel still fetches one new frame every 5 minutes.
 
 ## Astronomical clock
 

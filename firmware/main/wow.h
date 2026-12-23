@@ -6,6 +6,8 @@
 #include <stddef.h>
 
 #define WOW_ITEMS 10 // the bridge sends its ten most valuable piles
+#define WOW_FIGHTS 60 // the bridge keeps a session's last sixty fights
+#define WOW_PROFS 6   // the strip carries six professions at most
 #define WOW_NONE  -1 // a figure the bridge couldn't give (no price, a rate too early in the session)
 
 typedef struct {
@@ -14,6 +16,12 @@ typedef struct {
     float per_hour;        // looted per hour, or WOW_NONE
     long long price, value; // copper each and for the pile, or WOW_NONE
 } wow_item_t;
+
+typedef struct {
+    char name[20];
+    int rank, max, bonus; // the level, its cap before more training, and what a lure or a racial adds
+    int gained;           // points gained this session
+} wow_prof_t;
 
 typedef struct {
     long long age_ms; // how old the bridge's last post was when the aggregator answered
@@ -25,6 +33,7 @@ typedef struct {
     bool mail; // unread mail is waiting (the minimap envelope)
     int dps;          // this fight's damage per second (the last fight's once it's over), 0 = none yet
     long long damage; // ... and its total
+    int nfights, fights[WOW_FIGHTS]; // each fight's damage per second this session, oldest first
     int stats[5];     // strength, agility, stamina, intellect, spirit
     int attack_power, armor;
     float crit;       // percent
@@ -38,6 +47,8 @@ typedef struct {
     long long prices_as_of; // unix seconds, 0 = no prices
     int nitems, more_items;
     wow_item_t items[WOW_ITEMS];
+    int nprofs;
+    wow_prof_t profs[WOW_PROFS]; // in the game's order: the two main ones, then the secondary ones
 } wow_t;
 
 bool wow_parse(const char *json, size_t len, wow_t *out);

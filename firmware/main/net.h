@@ -48,6 +48,9 @@ bool net_done_result(net_done_t *out);
 // /api/v1/profiles/<card>/<action> ("apply", "save"). False if the queue is full. Never blocks.
 bool net_light(const char *card_id, const char *action);
 bool net_profile(const char *card_id, const char *action);
+// Ask the aggregator to run a button card's action on the PC: POST /api/v1/buttons/<card>/press. Its result comes
+// back as action "press". False if the queue is full. Never blocks.
+bool net_button(const char *card_id);
 typedef struct { char card_id[24]; char action[16]; int status; } net_act_t; // 204 done, -1 unreachable
 bool net_act_result(net_act_t *out); // a finished light or profile request, if one is waiting. Never blocks.
 

@@ -156,17 +156,21 @@ Three more runs check the board, radar and takeover across layouts, and the firs
 - `--lights` (`build/sim/lights/`): `lights-demo.json` (the light and profile cards) with a fake Home Assistant
   in `sim.c` behind `net_light` / `net_profile`: it answers 300 ms after a request and only then changes the
   cards document, so the tiles' expected state is what shows first. Shots: `lights.png` (the tab),
-  `lights-sheet.png` (a colour light's sheet: slider and eight swatches), `lights-dim-sheet.png` (a light that
-  only dims: slider, no swatches), `lights-blue.png` (a tile in pure blue), `lights-profile-save.png` (a
+  `lights-sheet.png` (a colour light's sheet: the upright slider, the step buttons and nine swatches),
+  `lights-dim-sheet.png` (a light that only dims: slider and step buttons, no swatches), `lights-blue.png` (a tile in pure blue), `lights-profile-save.png` (a
   profile's save sheet), `lights-none.png` (a light with no state: its reason under the title) and
   `lights-small.png` (the one-row sizes, 2x1 and 1x1, which the demo layout doesn't place: the walk resizes two
-  tiles). A light tile comes in 1x1, 2x1, 1x2 and 2x2. Checks: titles uncut at 1x1, a tap flips a tile, a long
-  press opens the sheet (nothing on a switch, and no toggle), a swatch recolours the tile's dot, outline and
+  tiles). A light tile comes in 1x1, 2x1, 1x2 and 2x2. Checks: titles uncut at 1x1, a tap flips a switch
+  and opens a light's sheet without switching it, a hold switches either, the sheet's layout (nothing outside its
+  box, 56 px targets, swatches three to a row, a dim-only light's controls in the same place, a white-only bulb's
+  three swatches), a swatch recolours the tile's dot, outline and
   fill, the fill is as tall as the light is bright (15 %, 60 %, none when off, the whole tile for a switch
   that is on) at every size with the text still showing over it, the outline is the dot's colour when on, a
-  slider drag sends one request on release, the sheet's On / Off, a saved profile toasts its title, an unsaved
+  slider drag sends one request on release, a step button goes to the next multiple of 5 and a run of presses
+  sends one request (also when the sheet is closed at once or the layout changes under it; Off right after a step
+  drops the step), an off light's sheet opens with the slider where the light last was, the sheet's On / Off, a saved profile toasts its title, an unsaved
   one says to hold it, Save then apply brings the lights back, a refused request puts the tile back with a
-  toast, an unconfirmed state is dropped after 10 s, and a light with no state ignores a tap.
+  toast, an unconfirmed state is dropped after 10 s, and a light with no state ignores a tap and a hold.
 - `--photos` (`build/sim/photos/`): the background textures and the tour's Photos step, with the aggregator's
   three drawn demo pictures (`deskpanel demo-photo`, into `build/sim/pics/`) served one after the other, each
   800 ms after it was asked for. Shots: `background-dots.png`, `-grid.png`, `-lines.png` (the Homelab tab with

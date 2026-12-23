@@ -9,7 +9,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -96,7 +98,22 @@ func weatherFromEnv() (slots []*slot, r *radar, n *nws) {
 	ua := getenv("WEATHER_UA", "deskpanel")
 	hc := &http.Client{Timeout: 15 * time.Second}
 	v := newView(lat, lon, z)
-	r = newRadar(v, tileClient{hc, ua}, "https://mesonet.agron.iastate.edu", "https://tile.openstreetmap.org", os.Getenv("WEATHER_CACHE"))
+	tc := tileClient{hc, ua}
+	r = newRadar(v, tc, "", "https://tile.openstreetmap.org", os.Getenv("WEATHER_CACHE"))
+	known := map[string]radarSource{
+		"iem":  iemRadar{tc, "https://mesonet.agron.iastate.edu"},
+		"mrms": wmsRadar{tc, "NOAA MRMS", "https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows", "conus_bref_qcd"},
+		"nowcoast": wmsRadar{tc, "NOAA nowCOAST", "https://nowcoast.noaa.gov/geoserver/weather_radar/conus_base_reflectivity_mosaic/ows",
+			"conus_base_reflectivity_mosaic"},
+	}
+	r.sources = nil
+	for _, k := range strings.Split(getenv("WEATHER_RADAR", "iem,mrms,nowcoast"), ",") {
+		s, ok := known[strings.TrimSpace(k)]
+		if !ok || slices.Contains(r.sources, s) {
+			log.Fatalf("WEATHER_RADAR: %q isn't one of iem, mrms, nowcoast (each once, best first)", k)
+		}
+		r.sources = append(r.sources, s)
+	}
 	n = newNWS(hc, "https://api.weather.gov", ua, lat, lon, v)
 	for _, c := range []Collector{newConditions(hc, "https://api.open-meteo.com", lat, lon), r, n} {
 		slots = append(slots, &slot{c: c, kick: make(chan struct{}, 1)})

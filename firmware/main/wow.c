@@ -39,6 +39,9 @@ bool wow_parse(const char *json, size_t len, wow_t *out)
     out->dps = js_num(w, "dps");
     out->ammo = (int)big_or_none(w, "ammo");
     out->damage = js_big(w, "damage");
+    for (const cJSON *f = js_first(w, "fights"); f && out->nfights < WOW_FIGHTS; f = f->next) {
+        out->fights[out->nfights++] = cJSON_IsNumber(f) ? (int)f->valuedouble : 0;
+    }
     const cJSON *st = js_get(w, "stats");
     static const char *const names[5] = {"strength", "agility", "stamina", "intellect", "spirit"};
     for (int i = 0; i < 5; i++) {
@@ -70,6 +73,14 @@ bool wow_parse(const char *json, size_t len, wow_t *out)
         it->per_hour = cJSON_IsNumber(r) ? (float)r->valuedouble : WOW_NONE;
         it->price = big_or_none(i, "price");
         it->value = big_or_none(i, "value");
+    }
+    for (const cJSON *i = js_first(w, "professions"); i && out->nprofs < WOW_PROFS; i = i->next) {
+        wow_prof_t *p = &out->profs[out->nprofs++];
+        js_str(p->name, sizeof p->name, i, "name");
+        p->rank = js_num(i, "rank");
+        p->max = js_num(i, "max");
+        p->bonus = js_num(i, "bonus");
+        p->gained = js_num(i, "gained");
     }
     cJSON_Delete(root);
     return true;

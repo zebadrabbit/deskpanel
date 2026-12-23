@@ -56,7 +56,7 @@ bottom-right; `"size": "2x3"` is 2 columns wide and 3 rows tall. Cards can't ove
 |-------|-|
 | `tabs[].name` | The tab's name, shown in the bottom bar. At most 15 bytes, no two the same; keep it to plain letters (the tab font has no accents). |
 | `cards[].id` | Any name that is yours alone, no two the same anywhere in the file, at most 23 bytes. |
-| `type` | `gpu`, `pool`, `nas-alerts`, `dots`, `board` or `radar`, or one of the general cards `number`, `gauge`, `bar`, `graph`, `status` (see [Cards](cards.md)), or `light` or `profile` (see [Lights](lights.md)), or `wow` (see [the WoW page](../wow/README.md)). |
+| `type` | `gpu`, `pool`, `nas-alerts`, `dots`, `board` or `radar`, or one of the general cards `number`, `gauge`, `bar`, `graph`, `status` (see [Cards](cards.md)), or `light` or `profile` (see [Lights](lights.md)), or `wow` (see [the WoW page](../wow/README.md)), or `button` (see [the Companion](../companion/README.md)). |
 | `at` | `[column, row]`, counting from 1. |
 | `size` | `"WxH"`, one of the sizes in the table below. |
 | `src` | Where the card gets its data (below). At most 27 bytes. |
@@ -80,7 +80,8 @@ At most 6 tabs and 24 cards on a tab. The whole layout must also fit the panel's
 | `bar` | a bar filled to the value | `1x1`, `1x2`, `2x1` | none (`value`) |
 | `graph` | the last hour, one or two lines | `2x2`, `2x3`, `4x2`, `4x3` | none (`value`) |
 | `status` | a dot: up or down | `1x1`, `2x1` | none (`value`: a `{"prometheus": …}` or `{"json": …}` query only, no shortcut) |
-| `light` | a Home Assistant light or switch: tap toggles, hold for brightness and colour | `1x1`, `1x2`, `2x1`, `2x2` | none (`value`: `{"ha": "light.x"}` or a switch; see [Lights](lights.md)) |
+| `button` | runs a named action on the desk's PC through the [Companion](../companion/README.md): launch an app, open a folder, media controls, mute the mic | `1x1`, `2x1`, `1x2`, `2x2` | none (`value`: `{"action": "<id>"}`, an id from the Companion's settings; add `"icon": "<name>"` to choose its picture: `launch`, `play`, `pause`, `next`, `previous`, `stop`, `mute`, `volume`, `audio`, `video`, `image`, `folder`, `file`, `home`, `settings`, `power`, `bell`, `call`, `mail`, `refresh`, `download`, `upload`, `save`, `edit`, `trash`, `list`, `eye`, `keyboard`, `ok`, `close`, `plus`, `minus`, `warning`, `shuffle`, `loop`) |
+| `light` | a Home Assistant light or switch: tap for brightness and colour (a plain switch: tap switches it), hold switches it | `1x1`, `1x2`, `2x1`, `2x2` | none (`value`: `{"ha": "light.x"}` or a switch; see [Lights](lights.md)) |
 | `profile` | a button that sets every light card | `1x1`, `2x1` | none (`title` required; see [Lights](lights.md)) |
 | `wow` | World of Warcraft: Forever farming stats | `4x6` | none (needs the bridge: see [the WoW page](../wow/README.md)) |
 
@@ -92,7 +93,7 @@ A `4x6` card fills a whole tab, so it must be the only card on it.
 - `tab:<name>`: jumps to that tab, for example `"tap": "tab:Planka"`. The tab must exist.
 - `none`: nothing. This is the default for every other type.
 
-`board`, `radar` and `wow` already handle their own taps, so they take no `tap` (leave it out, or `none`).
+`board`, `radar`, `wow` and `button` already handle their own taps, so they take no `tap` (leave it out, or `none`).
 
 ## What happens when you save
 

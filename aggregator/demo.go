@@ -242,8 +242,8 @@ func editorDemo() ([]byte, error) {
 		// The demo's drawn photos: what GET /api/v1/editor/photos answers, and each one's thumbnail (the JPEG, base64).
 		Photos      map[string]any    `json:"photos"`
 		PhotoThumbs map[string][]byte `json:"photo_thumbs"`
-	}{l, sourcesDoc(slots, demoPromListing(), demoHAListing(dp), []string{"CARD_APP_TOKEN"}),
-		encodePanel(slots), cardsDocWith(parsed, readers{prom: dp, json: dp}, demoHistory(now), newDemoLights()),
+	}{l, sourcesDoc(slots, demoPromListing(), demoHAListing(dp), []string{"CARD_APP_TOKEN"}, newDemoCompanion()),
+		encodePanel(slots), cardsDocWith(parsed, readers{prom: dp, json: dp}, demoHistory(now), newDemoLights(), newDemoCompanion()),
 		map[string]any{"photos": newDemoPhotoStore().list(), "max": maxPhotos, "dir_ok": false}, map[string][]byte{}}
 	for _, p := range demoPhotos() {
 		doc.PhotoThumbs[p.ID] = p.thumb
@@ -524,7 +524,7 @@ func demoCardsDoc(now time.Time) ([]byte, error) {
 		var d struct {
 			Cards map[string]cardOut `json:"cards"`
 		}
-		if err := json.Unmarshal(cardsDocWith(l, pr, h, newDemoLights()), &d); err != nil {
+		if err := json.Unmarshal(cardsDocWith(l, pr, h, newDemoLights(), newDemoCompanion()), &d); err != nil {
 			return nil, err
 		}
 		for id, c := range d.Cards {

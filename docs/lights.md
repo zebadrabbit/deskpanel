@@ -10,7 +10,7 @@ other tab.
 
 | Card | What it is | Tap | Hold |
 |------|------------|-----|------|
-| `light` | One Home Assistant light or switch | Turns it on or off | Opens brightness and colour, if the light has them |
+| `light` | One Home Assistant light or switch | Opens brightness and colour. A plain switch has neither, so a tap turns it on or off | Turns it on or off |
 | `profile` | A button such as **Morning** or **All off** | Sets every light card to what the profile saved | Offers to save the lights as they are now |
 
 ## Set it up
@@ -37,17 +37,22 @@ The tile shows the light's name, a dot and its state: `off`, `on`, or its bright
 light is on, the tile fills from the bottom up to its brightness, and the dot, the fill and the tile's outline
 take the light's colour.
 
-- **Tap** to turn it on or off. The tile changes at once and corrects itself if Home Assistant says otherwise.
-- **Hold** for its controls:
+- **Tap** for its controls:
 
-![The controls of a colour light: a brightness slider and colour buttons](screenshots/lights-sheet.png)
+![The controls of a colour light: an upright brightness slider, +5 and −5 buttons, and nine colour buttons](screenshots/lights-sheet.png)
 
-  - A **brightness slider**, for lights that dim. The light changes when you let go.
+  - A **brightness slider**, for lights that dim: up is brighter. The light changes when you let go.
+  - **+5** and **−5** beside it, for small steps. Each press goes to the next multiple of 5 (13 → 15 → 20).
+    Press several times quickly and the light changes once, when you stop.
   - **Colour buttons**, only the ones the light can do: soft, neutral and cool white for lights with colour
-    temperature; red, amber, green, blue and magenta for colour lights.
-  - **On / Off** and **Close**.
+    temperature; red, amber, green, cyan, blue and magenta for colour lights.
+  - **Off / On** and **Close**. A tap beside the controls closes them too.
+- **Hold** to turn it on or off without opening anything. The tile changes at once and corrects itself if Home
+  Assistant says otherwise.
 
-A light that only dims gets the slider and no colours. A switch has no controls, so holding it does nothing.
+Opened on a light that is off, the slider sits where the light last was. A light that only dims gets the slider
+and the step buttons, and no colours. A switch has no controls, so a tap
+turns it on or off, and so does a hold.
 
 ## Profiles
 
@@ -70,7 +75,7 @@ This is the one place where the panel changes something outside deskpanel, so th
 
 - The panel names a **card**, never an entity. The server looks the card up in the current layout and acts on
   that card's entity. An entity that is not a light card in your layout cannot be touched.
-- Only these actions exist: on, off, toggle, brightness, the eight colours above, and applying or saving a
+- Only these actions exist: on, off, toggle, brightness, the nine colours above, and applying or saving a
   profile.
 - They use the panel's token, like marking a task card done. Anyone holding that token on your network can
   switch the lights in your layout, and nothing else in Home Assistant.

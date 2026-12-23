@@ -4,8 +4,9 @@
 //   2 rows   the same head, the state large under it (with no state: the reason, smaller, wrapped)
 // The dot is the light's colour when on (brass without one), muted when off. While on, the tile's outline takes that
 // colour too, and the tile fills with it (faintly, behind the text) from the bottom up to the brightness: a switch
-// that is on is full. A tap turns it off or on, by what the tile shows; a long press opens
-// the sheet (brightness slider, colour swatches, On / Off) when the light can do more than switch. Every action
+// that is on is full. A tap opens the sheet when the light can do more than switch: an upright brightness slider
+// with "+5" / "−5" step buttons beside it, a grid of colour swatches, Off / On / Close. A plain switch has no
+// sheet, so a tap turns it off or on. A hold turns any light off or on, by what the tile shows. Every action
 // shows at once (optimistic) and is kept until /cards agrees, the request fails (the old state comes back, with a
 // toast) or 10 s pass. What's pending lives here, keyed by card id: a layout change rebuilds every card.
 #include <stdio.h>
@@ -22,11 +23,16 @@
 #define FILL_MIN    3        // px: a light at 1 % still shows it is on
 #define PENDING_MS  10000    // drop an expected state /cards never confirmed
 #define MAX_PENDING 8        // the request queue's length
+#define STEP        5        // %: a step button goes to the next multiple of this
+#define STEP_MS     400      // quick steps go out as one request, this long after the last
+#define BODY_H      240      // px: the sheet's controls (the slider's room, two step buttons, three rows of swatches)
+#define SWATCH      64       // px: a colour swatch's height
+#define SWATCH_GAP  24
 
 // The aggregator's fixed colours (lights.go): the name its route takes, the capability it needs, the swatch.
 static const struct { const char *name; int needs; uint32_t rgb; } colors[] = {
     {"soft", 2, 0xffa957}, {"neutral", 2, 0xffd1a3}, {"cool", 2, 0xe6f0ff}, {"red", 4, 0xff0000},
-    {"amber", 4, 0xff9500}, {"green", 4, 0x00ff00}, {"blue", 4, 0x0000ff}, {"magenta", 4, 0xff00ff}};
+    {"amber", 4, 0xff9500}, {"green", 4, 0x00ff00}, {"cyan", 4, 0x00ffff}, {"blue", 4, 0x0000ff}, {"magenta", 4, 0xff00ff}};
 #define NCOLORS ((int)(sizeof colors / sizeof colors[0]))
 
 typedef struct light {
@@ -55,6 +61,8 @@ static pending_t pending[MAX_PENDING];
 static lv_timer_t *results;
 static char sheet_id[24];                            // the sheet's card; "" = no light sheet
 static lv_obj_t *sheet_box, *sheet_slider, *sheet_pct;
+static lv_timer_t *step_timer; // sends step_to STEP_MS after the last step
+static int step_to;            // not 0: the brightness the step buttons reached, not sent yet
 
 static const char *title(const light_t *l) { return l->c->def->title[0] ? l->c->def->title : l->c->def->id; }
 
@@ -109,9 +117,9 @@ static void paint(light_t *l)
             lv_obj_set_height(l->level, h);
         }
     }
-    // The sheet follows, except under a finger; an off light keeps the slider where it was.
+    // The sheet follows, except under a finger or while a step waits; an off light keeps the slider where it was.
     if (sheet_slider && !strcmp(sheet_id, l->c->def->id) && pct && !lv_obj_has_state(sheet_slider, LV_STATE_PRESSED) &&
-        lv_slider_get_value(sheet_slider) != pct) {
+        !step_to && lv_slider_get_value(sheet_slider) != pct) {
         lv_slider_set_value(sheet_slider, pct, LV_ANIM_OFF);
         set_pct(pct);
     }
@@ -190,6 +198,8 @@ static void poll_results(lv_timer_t *t)
     while (net_act_result(&r)) {
         if (!strcmp(r.action, "apply") || !strcmp(r.action, "save")) {
             card_profile_result(r.card_id, r.action, r.status);
+        } else if (!strcmp(r.action, "press")) {
+            card_button_result(r.card_id, r.status);
         } else if (r.status < 200 || r.status >= 300) {
             pending_t *p = find_pending(r.card_id);
             light_t *l = find_light(r.card_id);
@@ -221,14 +231,6 @@ void card_acts_start(void)
 }
 
 // --- the sheet ---
-static void on_sheet_gone(lv_event_t *e)
-{
-    if (lv_event_get_target(e) == sheet_box) { // (an older sheet's box is deleted after the next one is up)
-        sheet_id[0] = '\0';
-        sheet_box = sheet_slider = sheet_pct = NULL;
-    }
-}
-
 static void sheet_act(const char *action)
 {
     light_t *l = find_light(sheet_id);
@@ -237,14 +239,66 @@ static void sheet_act(const char *action)
     }
 }
 
+static void send_step(void) // where the step buttons got to: one request
+{
+    char action[16];
+    snprintf(action, sizeof action, "bri/%d", step_to);
+    step_to = 0;
+    lv_timer_pause(step_timer);
+    sheet_act(action);
+}
+
+static void on_step_due(lv_timer_t *t)
+{
+    if (step_to) {
+        send_step();
+    } else {
+        lv_timer_pause(t);
+    }
+}
+
+static void on_sheet_gone(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == sheet_box) { // (an older sheet's box is deleted after the next one is up)
+        sheet_box = sheet_slider = sheet_pct = NULL;
+        if (step_to) { // closed with a step still waiting: it goes out now
+            send_step();
+        }
+        sheet_id[0] = '\0';
+    }
+}
+
 static void on_slide(lv_event_t *e) { set_pct((int)lv_slider_get_value(sheet_slider)); }
 
 static void on_slid(lv_event_t *e) // the finger left the slider: one request, never one per step of a drag
 {
     char action[16];
+    step_to = 0; // in place of a step still waiting
     snprintf(action, sizeof action, "bri/%d", (int)lv_slider_get_value(sheet_slider));
     sheet_act(action);
 }
+
+// A step button: the slider to the next multiple of STEP that way (13 -> 15 or 10), at once; the light follows
+// STEP_MS after the last press, so a run of presses is one request.
+static void step(bool up)
+{
+    int v = (int)lv_slider_get_value(sheet_slider);
+    int to = up ? LV_MIN((v / STEP + 1) * STEP, 100) : LV_MAX((v - 1) / STEP * STEP, 1);
+    if (to == v) { // at the end already
+        return;
+    }
+    lv_slider_set_value(sheet_slider, to, LV_ANIM_OFF);
+    set_pct(to);
+    step_to = to;
+    if (!step_timer) { // never deleted, like `results`
+        step_timer = lv_timer_create(on_step_due, STEP_MS, NULL);
+    }
+    lv_timer_reset(step_timer);
+    lv_timer_resume(step_timer);
+}
+
+static void on_up(lv_event_t *e) { step(true); }
+static void on_down(lv_event_t *e) { step(false); }
 
 static void on_swatch(lv_event_t *e)
 {
@@ -254,27 +308,40 @@ static void on_swatch(lv_event_t *e)
 }
 
 static void on_on(lv_event_t *e) { sheet_act("on"); }
-static void on_off(lv_event_t *e) { sheet_act("off"); }
+static void on_off(lv_event_t *e)
+{
+    step_to = 0; // off means off: a step still waiting would turn the light back on
+    sheet_act("off");
+}
 static void on_close(lv_event_t *e) { ui_sheet_close(); }
 
+// The sheet: one row of controls over the Off / On / Close row. Left, for a light that dims: the slider, the
+// percentage, the step buttons (so they sit in the same place on every light). Right, for one with colours: its
+// swatches, three to a row.
 static void open_sheet(light_t *l)
 {
+    if (step_to) { // (another light's sheet still up, with a step of its own waiting)
+        send_step();
+    }
     lv_obj_t *box = ui_sheet(title(l));
     sheet_box = box;
     sheet_slider = sheet_pct = NULL;
     strlcpy(sheet_id, l->c->def->id, sizeof sheet_id);
     lv_obj_add_event_cb(box, on_sheet_gone, LV_EVENT_DELETE, NULL);
+    lv_obj_t *body = card_plain(box, LV_FLEX_FLOW_ROW, 0);
+    lv_obj_set_size(body, LV_PCT(100), BODY_H);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (l->caps & 1) {
-        lv_obj_t *row = card_plain(box, LV_FLEX_FLOW_ROW, 24);
-        lv_obj_set_size(row, LV_PCT(100), 56);
-        lv_obj_set_style_pad_left(row, 18, 0); // the knob reaches past the slider's ends
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_t *s = sheet_slider = lv_slider_create(row);
-        lv_obj_set_height(s, 12);
-        lv_obj_set_flex_grow(s, 1);
-        lv_obj_set_ext_click_area(s, 22); // a 56 px touch target
+        lv_obj_t *left = card_plain(body, LV_FLEX_FLOW_ROW, 20);
+        lv_obj_set_size(left, LV_SIZE_CONTENT, LV_PCT(100));
+        lv_obj_set_style_pad_left(left, 22, 0); // the slider's touch area reaches past it
+        lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_t *s = sheet_slider = lv_slider_create(left);
+        lv_obj_set_size(s, 12, BODY_H - 36); // taller than wide: upright, filling from the bottom like the tile; the knob reaches past its ends
+        lv_obj_set_ext_click_area(s, 22);    // a 56 px touch target
+        int at = l->last_f > 0 ? LV_MAX((int)(l->last_f * 100 + 0.5f), 1) : 100; // an off light: where it last was, if we saw it on
         lv_slider_set_range(s, 1, 100);
-        lv_slider_set_value(s, 100, LV_ANIM_OFF);
+        lv_slider_set_value(s, at, LV_ANIM_OFF);
         lv_obj_set_style_bg_color(s, lv_color_hex(COL_EDGE), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_bg_color(s, lv_color_hex(BRASS), LV_PART_INDICATOR);
@@ -282,21 +349,27 @@ static void open_sheet(light_t *l)
         lv_obj_set_style_pad_all(s, 10, LV_PART_KNOB); // a 32 px knob
         lv_obj_add_event_cb(s, on_slide, LV_EVENT_VALUE_CHANGED, NULL);
         lv_obj_add_event_cb(s, on_slid, LV_EVENT_RELEASED, NULL);
-        sheet_pct = ui_label(row, font_text_20, COL_TEXT);
-        lv_obj_set_width(sheet_pct, 60);
-        lv_obj_set_style_text_align(sheet_pct, LV_TEXT_ALIGN_RIGHT, 0);
-        set_pct(100);
+        sheet_pct = ui_label(left, font_num_28, COL_TEXT);
+        lv_obj_set_width(sheet_pct, 84);
+        lv_obj_set_style_text_align(sheet_pct, LV_TEXT_ALIGN_CENTER, 0);
+        set_pct(at);
+        lv_obj_t *steps = card_plain(left, LV_FLEX_FLOW_COLUMN, 12);
+        lv_obj_set_size(steps, 104, LV_PCT(100));
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *b = ui_button(steps, i ? "−5" : "+5", COL_EDGE, COL_TEXT, i ? on_down : on_up);
+            lv_obj_set_width(b, LV_PCT(100));
+            lv_obj_set_style_text_font(lv_obj_get_child(b, 0), font_num_28, 0); // as large as the percentage
+        }
     }
     if (l->caps & 6) {
-        lv_obj_t *row = card_plain(box, LV_FLEX_FLOW_ROW, 20);
-        lv_obj_set_size(row, LV_PCT(100), 56);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_t *grid = card_plain(body, LV_FLEX_FLOW_ROW_WRAP, SWATCH_GAP);
+        lv_obj_set_size(grid, 3 * ellipse_w(SWATCH) + 2 * SWATCH_GAP, LV_SIZE_CONTENT);
         for (int i = 0; i < NCOLORS; i++) {
             if (!(l->caps & colors[i].needs)) {
                 continue;
             }
-            lv_obj_t *sw = card_plain(row, LV_FLEX_FLOW_ROW, 0);
-            lv_obj_set_size(sw, ellipse_w(48), 48); // round on the glass
+            lv_obj_t *sw = card_plain(grid, LV_FLEX_FLOW_ROW, 0);
+            lv_obj_set_size(sw, ellipse_w(SWATCH), SWATCH); // round on the glass
             lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, 0);
             lv_obj_set_style_bg_color(sw, lv_color_hex(colors[i].rgb), 0);
             lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
@@ -315,20 +388,29 @@ static void open_sheet(light_t *l)
 }
 
 // --- the tile ---
-static void on_tap(lv_event_t *e)
+// "on" or "off" by what the tile shows, never "toggle": the light may have changed since the last poll, and a
+// toggle would then do the opposite.
+static void flip(light_t *l)
+{
+    const pending_t *p = find_pending(l->c->def->id);
+    act(l, strcmp(p ? p->v : l->v, "off") ? "off" : "on");
+}
+
+static void on_tap(lv_event_t *e) // the controls; a switch has none, so its tap switches it
 {
     light_t *l = lv_event_get_user_data(e);
-    if (!l->none) { // "on" or "off" by what the tile shows, never "toggle": the light may have changed since the
-        const pending_t *p = find_pending(l->c->def->id); // last poll, and a toggle would then do the opposite
-        act(l, strcmp(p ? p->v : l->v, "off") ? "off" : "on");
+    if (!l->none && l->caps) {
+        open_sheet(l);
+    } else if (!l->none) {
+        flip(l);
     }
 }
 
-static void on_hold(lv_event_t *e)
+static void on_hold(lv_event_t *e) // off or on, sheet or no sheet
 {
     light_t *l = lv_event_get_user_data(e);
-    if (!l->none && l->caps) { // a switch has nothing more to offer
-        open_sheet(l);
+    if (!l->none) {
+        flip(l);
     }
 }
 

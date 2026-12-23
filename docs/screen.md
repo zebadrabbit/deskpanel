@@ -80,6 +80,9 @@ rendering the aggregator's demo data.
     The **dots** show which of the five you're on.
   - **Amber time chip**: the radar is stuck. The newest frame is more than 15 minutes old, so the
     chip counts from now instead. The radar service is late or unreachable; nothing is wrong with the panel.
+    The server has three radar services and moves to the next when one stops answering for about 5 minutes;
+    a message on the bell says so (`Radar: Iowa State isn't answering. Now from NOAA MRMS.`) and another
+    when the first is back. The colours differ slightly between services.
 - **The alert badge** (top corner), for alerts that cover your spot:
   - **amber**: a watch (conditions are right for it, nothing is happening yet).
   - **red, pulsing**: a warning (it's happening or about to).
@@ -255,6 +258,7 @@ shows a watch and an advisory but no warning.
 
 ## Weather credits
 
-Radar: NEXRAD composites from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/).
+Radar: NEXRAD composites from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/); when it
+doesn't answer, NOAA's MRMS mosaic from [NCEP](https://opengeo.ncep.noaa.gov/) or [nowCOAST](https://nowcoast.noaa.gov/).
 Base map: © OpenStreetMap contributors (darkened on the server; also shown on the radar). Alerts: the National Weather
 Service. Conditions: [Open-Meteo](https://open-meteo.com/).

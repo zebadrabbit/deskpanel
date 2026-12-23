@@ -5,9 +5,11 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"io"
 	"math"
@@ -15,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1230,5 +1233,178 @@ func TestNWSTextCapLongInstr(t *testing.T) { // pins shipped behaviour: the inst
 	}
 	if !ok || len(tx.Event)+len(tx.Headline)+len(tx.Desc)+len(tx.Instr) > 3072 || !strings.HasSuffix(tx.Instr, "...") {
 		t.Fatalf("instr not cut: total %d", len(tx.Event)+len(tx.Headline)+len(tx.Desc)+len(tx.Instr))
+	}
+}
+
+// stubRadar is a source that answers or doesn't.
+type stubRadar struct {
+	label string
+	down  bool
+	asked int
+}
+
+func (s *stubRadar) name() string { return s.label }
+func (s *stubRadar) fixed() bool  { return true }
+func (s *stubRadar) times(context.Context) ([]int64, error) {
+	s.asked++
+	if s.down {
+		return nil, errors.New("down")
+	}
+	return []int64{300, 600}, nil
+}
+func (s *stubRadar) layer(context.Context, view, int64, int64) (image.Image, error) {
+	return image.NewRGBA(image.Rect(0, 0, frameW, frameH)), nil
+}
+
+// TestRadarRollover: a source must fail twice before the next takes over; the panel hears of it when the next
+// one delivers, hears when the first is back, and hears once when nothing answers.
+func TestRadarRollover(t *testing.T) {
+	a, b, c := &stubRadar{label: "A"}, &stubRadar{label: "B"}, &stubRadar{label: "C"}
+	r := newRadar(newView(homeLat, homeLon, 8), tileClient{}, "", "", "")
+	r.sources = []radarSource{a, b, c}
+	r.base = image.NewRGBA(image.Rect(0, 0, frameW, frameH))
+	now := time.Unix(1_800_000_000, 0)
+	r.now = func() time.Time { return now }
+	var notes []string
+	r.note = func(msg, lvl string) { notes = append(notes, lvl+" "+msg) }
+	pass := func(wantOK bool, wantNotes ...string) {
+		t.Helper()
+		before := len(notes)
+		_, err := r.Collect(context.Background())
+		if (err == nil) != wantOK || !slices.Equal(notes[before:], wantNotes) {
+			t.Fatalf("err = %v, notes = %q; want ok %v, notes %q", err, notes[before:], wantOK, wantNotes)
+		}
+	}
+	pass(true)
+	a.down = true
+	pass(false) // a blip: nothing changes
+	a.down = false
+	pass(true)
+	a.down = true
+	pass(false)
+	pass(false) // twice: B's turn
+	pass(true, "warn Radar: A isn't answering. Now from B.")
+	n := a.asked
+	pass(true)
+	if a.asked != n {
+		t.Fatal("A was asked again inside its cool-off")
+	}
+	now = now.Add(radarCoolOff + time.Minute)
+	pass(true) // a quick look at A: still down, B carries on
+	if a.asked != n+1 {
+		t.Fatalf("A asked %d times after its cool-off, want 1", a.asked-n)
+	}
+	now = now.Add(radarCoolOff + time.Minute)
+	a.down = false
+	pass(true, "info Radar: back on A.")
+
+	a.down, b.down, c.down = true, true, true
+	pass(false)
+	pass(false) // A out, B's turn
+	pass(false) // B out, C's turn
+	pass(false, "warn Radar: no source is answering. The map is frozen.")
+	pass(false) // said once
+	now = now.Add(radarCoolOff + time.Minute)
+	b.down = false
+	pass(false) // C fails again, B's cool-off is over
+	pass(true, "warn Radar: A isn't answering. Now from B.")
+	if _, ok := r.frame(600); !ok {
+		t.Fatal("no frame from B")
+	}
+}
+
+func TestGridTimes(t *testing.T) {
+	// scans every 2 minutes from 7:00:10: the first at or after each 5-minute mark, and the same picks one scan later
+	var all []int64
+	for s := int64(10); s <= 1810; s += 120 {
+		all = append(all, radarT0+s)
+	}
+	want := []int64{radarT0 + 610, radarT0 + 970, radarT0 + 1210, radarT0 + 1570, radarT0 + 1810}
+	if got := gridTimes(slices.Clone(all)); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if got := gridTimes(append(slices.Clone(all), radarT0+1930)); !slices.Equal(got, want) {
+		t.Fatalf("one scan later: got %v, want %v", got, want)
+	}
+	if got := gridTimes([]int64{radarT0 + 10}); !slices.Equal(got, []int64{radarT0 + 10}) || len(gridTimes(nil)) != 0 {
+		t.Fatalf("a single scan: %v", got)
+	}
+}
+
+// TestWMSRadar: the times come from the capabilities document, and each frame is one GetMap for the view's box
+// at that time.
+func TestWMSRadar(t *testing.T) {
+	var asked []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch q.Get("request") {
+		case "GetCapabilities":
+			fmt.Fprint(w, `<Layer><Name>bref</Name><Dimension name="time" units="ISO8601"/><Extent name="time" default="x" nearestValue="1">`+
+				`2026-11-18T06:50:10.000Z,2026-11-18T06:56:02.000Z,2026-11-18T07:00:31.000Z,2026-11-18T07:05:12.000Z,2026-11-18T07:10:44.000Z,2026-11-18T07:12:40.000Z</Extent></Layer>`)
+		case "GetMap":
+			mu.Lock()
+			asked = append(asked, q.Get("time"))
+			mu.Unlock()
+			if q.Get("layers") != "bref" || q.Get("srs") != "EPSG:3857" || q.Get("width") != "800" || q.Get("height") != "368" || q.Get("transparent") != "true" {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			var box [4]float64
+			fmt.Sscanf(q.Get("bbox"), "%f,%f,%f,%f", &box[0], &box[1], &box[2], &box[3])
+			// the frame is 800 x 368 px of a 256*2^8 px world 40075 km wide: about 489 by 225 km
+			if kmW, kmH := (box[2]-box[0])/1000, (box[3]-box[1])/1000; math.Abs(kmW-489.2) > 0.5 || math.Abs(kmH-225.0) > 0.5 {
+				http.Error(w, "bad box", http.StatusBadRequest)
+				return
+			}
+			img := image.NewRGBA(image.Rect(0, 0, frameW, frameH))
+			draw.Draw(img, image.Rect(0, 0, 400, frameH), image.NewUniform(color.RGBA{0, 255, 0, 255}), image.Point{}, draw.Src)
+			png.Encode(w, img)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	r := newRadar(newView(homeLat, homeLon, 8), tileClient{srv.Client(), "test"}, "", "", "")
+	r.sources = []radarSource{wmsRadar{r.t, "Test WMS", srv.URL + "/ows", "bref"}}
+	r.base = image.NewRGBA(image.Rect(0, 0, frameW, frameH))
+	for i := 0; i < len(r.base.Pix); i += 4 {
+		r.base.Pix[i+2], r.base.Pix[i+3] = 255, 255 // blue
+	}
+	got, err := r.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(s string) int64 { tm, _ := time.Parse(time.RFC3339, s); return tm.Unix() }
+	want := []int64{at("2026-11-18T06:50:10Z"), at("2026-11-18T06:56:02Z"), at("2026-11-18T07:00:31Z"), at("2026-11-18T07:05:12Z"), at("2026-11-18T07:10:44Z")}
+	if !slices.Equal(got.([]int64), want) {
+		t.Fatalf("times = %v, want %v", got, want)
+	}
+	slices.Sort(asked)
+	if len(asked) != 5 || asked[0] != "2026-11-18T06:50:10Z" || asked[4] != "2026-11-18T07:10:44Z" {
+		t.Fatalf("asked for %v", asked)
+	}
+	z, _ := r.frame(want[4])
+	px, err := decodeFrame(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// left half: 85 % green over blue; right half (transparent): the base alone
+	if px[0] != rgb565(0, 217, 38) || px[frameW-1] != rgb565(0, 0, 255) {
+		t.Fatalf("px = %#x, %#x", px[0], px[frameW-1])
+	}
+	if _, err := r.Collect(context.Background()); err != nil || len(asked) != 5 {
+		t.Fatalf("a second pass: err %v, %d pictures asked for, want still 5", err, len(asked))
+	}
+}
+
+// TestBounds3857: the box a WMS request is given is the frame's: its middle is home.
+func TestBounds3857(t *testing.T) {
+	x0, y0, x1, y1 := newView(homeLat, homeLon, 8).bounds3857()
+	const half = 20037508.342789244
+	lon := (x0 + x1) / 2 / half * 180
+	lat := math.Atan(math.Sinh((y0+y1)/2/half*math.Pi)) * 180 / math.Pi
+	if math.Abs(lon-homeLon) > 1e-6 || math.Abs(lat-homeLat) > 0.01 { // (the frame's middle row isn't quite the box's middle in degrees)
+		t.Fatalf("middle = %v, %v; want %v, %v", lat, lon, homeLat, homeLon)
 	}
 }

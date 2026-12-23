@@ -1,14 +1,16 @@
--- DeskpanelLink: encodes a few character values and the sellable contents of the bags into a strip of coloured
+-- DeskpanelLink: encodes a few character values, the professions and the sellable contents of the bags into a strip of coloured
 -- blocks at the top-left of the screen, for the Deskpanel bridge to read (wow/PROTOCOL.md).
 -- Display only: it reads values and draws.
-local VERSION = 3
-local NBLOCKS, FRAME_LEN = 110, 324
+local VERSION = 5
+local NBLOCKS, FRAME_LEN = 118, 348
 local SYNC = { { 0xD3, 0x5A, 0x1C }, { 0x2E, 0xA7, 0xE4 } }
 local MAX_ITEMS = 24
 local NAME_LEN = 24
+local MAX_PROFS, PROF_NAME_LEN = 6, 18
 local NAME_TICKS = 3 -- the name slot moves to the next item every 0.3 s
 local FIGHT_TICKS = 5 -- the damage meter and the stats are read every 0.5 s
-local DEFAULTS = { hidden = false, debug = false, auto = false, size = 4, session = 0, counts = {}, ignore = {} }
+local DEFAULTS = { hidden = false, debug = false, auto = false, size = 4, ignore = {} } -- the account's
+local MY_DEFAULTS = { session = 0, counts = {} } -- this character's: each has its own farming session
 -- Never for sale as a raw material: containers, weapons, armour, ammunition, quivers, quest items, keys.
 local SKIP_CLASS = { [1] = true, [2] = true, [4] = true, [6] = true, [11] = true, [12] = true, [13] = true }
 
@@ -16,12 +18,13 @@ local band, bxor, lshift, rshift = bit.band, bit.bxor, bit.lshift, bit.rshift
 local floor, min, max = math.floor, math.min, math.max
 local secret = issecretvalue or function() return false end
 
-local db
+local db, my, charID -- charID: 4 bytes that tell this character from the account's others
 local buf, prev, n, seq = {}, {}, 0, 0
 local view = {}   -- the values behind the current frame, for /dpl debug
 local items = {}  -- what's for sale in the bags: { id =, bag =, looted = }, at most MAX_ITEMS
+local profs = {}  -- the character's professions: { name =, rank =, max =, bonus = }, at most MAX_PROFS
 local bagsDirty, force = true, true
-local nameAt, nameTick, fightTick = 1, 0, 0
+local nameAt, profAt, nameTick, fightTick = 1, 1, 0, 0
 
 -- Forever hides some values from addons ("secrets"): one of those reads as the default instead.
 local function num(v, default)
@@ -72,7 +75,7 @@ local function scanBags()
     end
     wipe(items)
     for id, c in pairs(count) do
-        items[#items + 1] = { id = id, bag = min(c, 65535), looted = min(db.counts[id] or 0, 65535) }
+        items[#items + 1] = { id = id, bag = min(c, 65535), looted = min(my.counts[id] or 0, 65535) }
     end
     -- ponytail: with more than 24 kinds in the bags the addon can't rank by price (it has none), so what was
     -- looted this session goes first, then the biggest piles. Price-ranked if Auctionator's in-game API is wanted.
@@ -142,6 +145,31 @@ local function readFight()
     v.armor = stat(UnitArmor("player")) or v.armor or 0
 end
 
+---------------------------------------------------------------------------------------------- professions
+-- The character's professions in the game's order: the two main ones, then the secondary ones. Called with
+-- pcall(GetProfessions): that leaves nil gaps for the ones the character doesn't have, so every return is looked at.
+local function readProfs(ok, ...)
+    if not ok then return end
+    local list, was = {}, {}
+    for _, p in ipairs(profs) do was[p.name] = p end
+    for i = 1, select("#", ...) do
+        local index = num((select(i, ...)), nil)
+        if index and #list < MAX_PROFS then
+            local found, name, _, rank, top, _, _, _, bonus = pcall(GetProfessionInfo, index)
+            name = found and str(name) or ""
+            if name ~= "" then
+                local old = was[name] or {} -- a figure the client hides keeps its last readable value
+                local level, cap = stat(rank) or old.rank, stat(top) or old.max
+                if level and cap then -- never read yet (a login during a fight): not listed until it has been
+                    list[#list + 1] = { name = name, rank = level, max = cap, bonus = stat(bonus) or old.bonus or 0 }
+                end
+            end
+        end
+    end
+    -- Nothing readable during a fight is the client hiding them, not a character who dropped them all.
+    if #list > 0 or not view.combat then profs = list end
+end
+
 ---------------------------------------------------------------------------------------------- encoding
 local function u8(v) n = n + 1; buf[n] = band(v, 0xFF) end
 local function u16(v) u8(rshift(v, 8)); u8(v) end
@@ -177,21 +205,27 @@ local function gather()
     v.resting, v.mounted = flag(IsResting()), flag(IsMounted())
     v.flying = flag(UnitOnTaxi("player")) -- on a flight path, which also counts as mounted
     v.mail = flag(HasNewMail()) -- the minimap envelope: unread mail is waiting
+    v.instance = flag((IsInInstance())) -- a dungeon, raid, battleground or scenario: every fight there counts
     v.durability = durability()
     v.zone, v.subzone = str(GetRealZoneText()), str(GetSubZoneText())
     fightTick = fightTick - 1
-    if fightTick <= 0 then fightTick = FIGHT_TICKS; readFight() end
+    if fightTick <= 0 then
+        fightTick = FIGHT_TICKS
+        readFight()
+        if GetProfessions and GetProfessionInfo then readProfs(pcall(GetProfessions)) end
+    end
 
     n = 2 -- bytes 1 and 2 (version, sequence) are set in update()
     u8(v.level); u32(v.xp); u32(v.xpMax); u32(v.rested); u32(v.money)
     u8(v.bagFree); u8(v.bagTotal)
-    u8((v.combat and 1 or 0) + (v.dead and 2 or 0) + (v.resting and 4 or 0) + (v.mounted and 8 or 0) + db.session * 16)
+    u8((v.combat and 1 or 0) + (v.dead and 2 or 0) + (v.resting and 4 or 0) + (v.mounted and 8 or 0) + my.session * 16)
     u8(v.durability)
     text(v.zone, 24); text(v.subzone, 24)
     -- One item's name at a time, taking turns: the bridge remembers them.
     nameTick = nameTick + 1
-    if nameTick >= NAME_TICKS then nameTick = 0; nameAt = nameAt + 1 end
+    if nameTick >= NAME_TICKS then nameTick = 0; nameAt = nameAt + 1; profAt = profAt + 1 end
     if nameAt > #items then nameAt = 1 end
+    if profAt > #profs then profAt = 1 end
     local named = items[nameAt]
     u32(named and named.id or 0); text(named and itemName(named.id) or "", NAME_LEN)
     u8(#items)
@@ -199,12 +233,18 @@ local function gather()
         local it = items[i]
         u32(it and it.id or 0); u16(it and it.bag or 0); u16(it and it.looted or 0)
     end
-    u8((db.auto and 1 or 0) + (v.flying and 2 or 0) + (v.mail and 4 or 0)) -- bit 0: /dpl auto; 1: on a flight path; 2: mail waiting
+    -- bit 0: /dpl auto; 1: on a flight path; 2: mail waiting; 3: in an instance
+    u8((db.auto and 1 or 0) + (v.flying and 2 or 0) + (v.mail and 4 or 0) + (v.instance and 8 or 0))
     u16(v.dps); u32(v.damage)
     for i = 1, 5 do u16(v.stats[i]) end
     u16(v.ap); u16(v.crit); u16(v.armor)
     u16(v.ammo)
-    for _ = 1, 6 do u8(0) end -- reserved
+    u32(charID)
+    -- One profession at a time, taking turns like the names: the bridge puts them together.
+    local p = profs[profAt]
+    u8(#profs); u8(p and profAt - 1 or 0)
+    u16(p and p.rank or 0); u16(p and p.max or 0); u16(p and p.bonus or 0)
+    text(p and p.name or "", PROF_NAME_LEN)
 end
 
 ---------------------------------------------------------------------------------------------- drawing
@@ -263,7 +303,7 @@ local function drawDebug()
         ("money %s   bags %d / %d   durability %s"):format(coins(v.money), v.bagFree, v.bagTotal,
             v.durability == 255 and "n/a" or v.durability .. "%"),
         ("combat %s  dead %s  resting %s  mounted %s  mail %s  session %d"):format(tostring(v.combat), tostring(v.dead),
-            tostring(v.resting), tostring(v.mounted), tostring(v.mail), db.session),
+            tostring(v.resting), tostring(v.mounted), tostring(v.mail), my.session),
         ("zone '%s'   subzone '%s'"):format(v.zone, v.subzone),
         ("fight %d dps, %d damage   str %d agi %d sta %d int %d spi %d   ap %d  crit %.1f%%  armor %d  ammo %d"):format(v.dps, v.damage,
             v.stats[1], v.stats[2], v.stats[3], v.stats[4], v.stats[5], v.ap, v.crit / 10, v.armor, v.ammo),
@@ -273,6 +313,9 @@ local function drawDebug()
         local it = items[i]
         lines[#lines + 1] = ("  %d  %s  x%d / +%d"):format(it.id, itemName(it.id), it.bag, it.looted)
     end
+    local known = {}
+    for i, p in ipairs(profs) do known[i] = ("%s %d/%d +%d"):format(p.name, p.rank, p.max, p.bonus) end
+    table.insert(lines, #lines - min(#items, 12), "professions (level/cap +bonus): " .. (known[1] and table.concat(known, ", ") or "none"))
     if #items > 12 then lines[#lines + 1] = ("  ... and %d more"):format(#items - 12) end
     debugText:SetText(table.concat(lines, "\n"))
     debugBox:SetSize(debugText:GetStringWidth() + 12, debugText:GetStringHeight() + 12)
@@ -314,7 +357,7 @@ local function onLoot(msg)
     if not link then return end
     local id = tonumber(link:match("|Hitem:(%d+)"))
     if id then
-        db.counts[id] = (db.counts[id] or 0) + (tonumber(qty) or 1)
+        my.counts[id] = (my.counts[id] or 0) + (tonumber(qty) or 1)
         bagsDirty = true
     end
 end
@@ -322,7 +365,7 @@ end
 ---------------------------------------------------------------------------------------------- commands
 local function list()
     say(("strip %s, block %d px, session %d. %d kinds for sale in the bags:"):format(db.hidden and "hidden" or "shown",
-        db.size, db.session, #items))
+        db.size, my.session, #items))
     for _, it in ipairs(items) do
         print(("   %d  %s  x%d in bags, +%d looted"):format(it.id, itemName(it.id), it.bag, it.looted))
     end
@@ -339,9 +382,9 @@ SlashCmdList.DESKPANELLINK = function(input)
         strip:SetShown(not db.hidden)
         say("strip " .. (db.hidden and "hidden: the panel will show 'WoW offline'" or "shown"))
     elseif cmd == "reset" then
-        wipe(db.counts)
-        db.session = (db.session + 1) % 16
-        say("session reset: loot counts, timer and gold earned start over")
+        wipe(my.counts)
+        my.session = (my.session + 1) % 16
+        say("session reset: this character's loot counts, timer and gold earned start over")
     elseif cmd == "ignore" and id then
         db.ignore[id] = true
         say("ignoring " .. id .. " " .. itemName(id))
@@ -383,6 +426,15 @@ events:SetScript("OnEvent", function(_, event, msg)
             if db[k] == nil then db[k] = type(v) == "table" and {} or v end
         end
         db.items = nil -- version 1's tracked list
+        db.session, db.counts = nil, nil -- version 3's one session for the whole account: every character's loot in one pot
+        DeskpanelLinkCharDB = DeskpanelLinkCharDB or {}
+        my = DeskpanelLinkCharDB
+        for k, v in pairs(MY_DEFAULTS) do
+            if my[k] == nil then my[k] = type(v) == "table" and {} or v end
+        end
+        charID = 0 -- a hash of "Name-Realm": the bridge keeps a session per character and needs only to tell them apart
+        local who = str(UnitName("player")) .. "-" .. str(GetRealmName())
+        for i = 1, #who do charID = (charID * 33 + who:byte(i)) % 4294967296 end
         events:RegisterEvent("CHAT_MSG_LOOT")
         events:RegisterEvent("BAG_UPDATE_DELAYED")
         events:RegisterEvent("DISPLAY_SIZE_CHANGED")

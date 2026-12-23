@@ -191,6 +191,7 @@ func serve() {
 	}
 	var tasksSlot *slot
 	var wxSlots []*slot
+	var wxRadar *radar
 	var wxFrames frameSource
 	var wxTexts textSource
 	demo := envOn("DEMO")
@@ -225,7 +226,6 @@ func serve() {
 			pk := &planka{url: strings.TrimRight(url, "/"), user: mustEnv("PLANKA_USER"), pass: mustEnv("PLANKA_PASSWORD")}
 			tasks, tasksSlot = pk, add(pk)
 		}
-		var wxRadar *radar
 		var wxNWS *nws
 		wxSlots, wxRadar, wxNWS = weatherFromEnv()
 		if wxRadar != nil {
@@ -235,9 +235,6 @@ func serve() {
 	notes := newNotifier(os.Getenv("NOTES_FILE"))
 	notesSlot := add(notes)
 	all := append(slices.Clone(slots), wxSlots...)
-	for _, s := range all {
-		go s.run()
-	}
 	kick := func(s *slot) { // refresh now so the next panel poll already shows the change
 		select {
 		case s.kick <- struct{}{}:
@@ -251,6 +248,12 @@ func serve() {
 		return nt
 	}
 	postNote := func(src, msg, lvl string) note { return postAct(src, msg, lvl, "") }
+	if wxRadar != nil {
+		wxRadar.note = func(msg, lvl string) { postNote("Weather", msg, lvl) }
+	}
+	for _, s := range all {
+		go s.run()
+	}
 	boots := &bootWatch{post: func(src, msg, lvl, act string) { postAct(src, msg, lvl, act) }}
 	go newWatcher(all, func(src, msg, lvl, act string) { postAct(src, msg, lvl, act) }).run()
 	if demo {
@@ -331,11 +334,16 @@ func serve() {
 	hist.live = func() []gpuStat { g, _ := gpuData(all); return g } // the fan slot shows the GPUs as /panel does
 
 	panelDoc := func() []byte { return encodePanel(slots) }
-	cardsBody := func() []byte { return cardsDocWith(layouts.layout(), rd, hist, lt) }
+	cp := newCompanion()
+	if demo {
+		cp = newDemoCompanion()
+	}
+	cardsBody := func() []byte { return cardsDocWith(layouts.layout(), rd, hist, lt, cp) }
 
 	mux := http.NewServeMux()
 	addLayoutRoute(mux, token, layouts)
 	ed := newEditor(layouts)
+	ed.comp = cp
 	ed.slots, ed.prom, ed.json, ed.demo, ed.panel, ed.cards = all, pm, js, dp, panelDoc, cardsBody
 	if demo {
 		ed.photos = newDemoPhotoStore()
@@ -358,6 +366,7 @@ func serve() {
 	addCardsRoute(mux, token, cardsBody)
 	addLightRoutes(mux, token, lt)
 	addWowRoutes(mux, token, os.Getenv("WOW_TOKEN"), newWowFeed())
+	addCompanionRoutes(mux, token, os.Getenv("COMPANION_TOKEN"), cp, layouts.layout, notes)
 	mux.HandleFunc("POST /api/v1/planka/cards/{id}/done", auth(token, func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if tasks == nil {

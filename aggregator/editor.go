@@ -46,6 +46,7 @@ type editor struct {
 
 	// What sources, test and preview read; serve() fills them in.
 	slots        []*slot         // the collectors: the GPUs and pools to pick from
+	comp         *companion      // the PC Companion's actions, for the button card's list; may be nil
 	prom         *prom           // nil without PROMETHEUS_URL
 	json         *jsonSrc        // the JSON and Home Assistant client (nil in demo mode)
 	demo         *demoProm       // demo mode: answers Test, and the Prometheus and HA lists are made up
@@ -150,7 +151,13 @@ const (
 // sourcesDoc is GET /api/v1/editor/sources: the tables parseLayout reads (the page keeps no copy of a rule), the
 // GPUs and pools the collectors report, the Prometheus and Home Assistant lists, and the CARD_* names. editor-demo
 // builds the demo's with it too.
-func sourcesDoc(slots []*slot, pl promListing, hl haListing, cardEnv []string) map[string]any {
+func sourcesDoc(slots []*slot, pl promListing, hl haListing, cardEnv []string, cp *companion) map[string]any {
+	acts, pcOn := []compAction{}, false // what the PC's Companion last offered: a button card picks from these
+	if cp != nil {
+		cp.mu.Lock()
+		acts, pcOn = append(acts, cp.actions...), cp.online()
+		cp.mu.Unlock()
+	}
 	types := map[string]any{}
 	for t, sizes := range cardSizes {
 		src := typeSrc[t]
@@ -203,6 +210,7 @@ func sourcesDoc(slots []*slot, pl promListing, hl haListing, cardEnv []string) m
 		"prometheus":  pl,
 		"ha":          hl,
 		"card_env":    cardEnv,
+		"companion":   map[string]any{"online": pcOn, "actions": acts, "icons": buttonIcons},
 	}
 }
 
@@ -238,7 +246,7 @@ func (e *editor) sources(w http.ResponseWriter, r *http.Request) {
 			wg.Wait()
 			cancel()
 		}
-		body, _ = json.Marshal(sourcesDoc(e.slots, pl, hl, cardEnvNames(e.environ())))
+		body, _ = json.Marshal(sourcesDoc(e.slots, pl, hl, cardEnvNames(e.environ()), e.comp))
 		e.srcBody, e.srcAt = body, e.now()
 		if hl.Error == haBusy {
 			e.srcBody = nil

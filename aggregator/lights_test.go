@@ -248,7 +248,7 @@ func cardEntries(t *testing.T, l Layout, lt *lights) map[string]string {
 	var d struct {
 		Cards map[string]json.RawMessage `json:"cards"`
 	}
-	if err := json.Unmarshal(cardsDocWith(l, newMap(), nil, lt), &d); err != nil {
+	if err := json.Unmarshal(cardsDocWith(l, newMap(), nil, lt, nil), &d); err != nil {
 		t.Fatal(err)
 	}
 	out := map[string]string{}
@@ -400,7 +400,7 @@ func TestLightsFitThePanel(t *testing.T) {
 	}
 	worst := lightState{St: stStale, On: true, Bri: 255, RGB: "ffffff", Caps: capDim | capTemp | capColor}
 	lt := &lights{ctl: fixedLights{worst}, prof: newProfiles("")}
-	d := cardsDocWith(l, pr, nil, lt)
+	d := cardsDocWith(l, pr, nil, lt, nil)
 	if len(d) >= 16384 || strings.Count(string(d), `{"st":"stale","v":"100%","v2":"ffffff","f":1,"th":7}`) != 24 ||
 		strings.Count(string(d), `{"sub":"not saved"}`) != 4 {
 		t.Errorf("cards: %d bytes", len(d))
@@ -501,12 +501,12 @@ func TestLightRoutes(t *testing.T) {
 	for name, data := range map[string]string{
 		"soft": `"color_temp_kelvin":2700`, "neutral": `"color_temp_kelvin":4000`, "cool": `"color_temp_kelvin":6000`,
 		"red": `"hs_color":[0,100]`, "amber": `"hs_color":[35,100]`, "green": `"hs_color":[120,100]`,
-		"blue": `"hs_color":[240,100]`, "magenta": `"hs_color":[300,100]`,
+		"cyan": `"hs_color":[180,100]`, "blue": `"hs_color":[240,100]`, "magenta": `"hs_color":[300,100]`,
 	} {
 		e.want("/api/v1/lights/desk/color/"+name, 204, "")
 		e.sent(`light/turn_on {"entity_id":"light.desk",` + data + `}`)
 	}
-	if len(lightColors) != 8 {
+	if len(lightColors) != 9 {
 		t.Errorf("%d colours", len(lightColors))
 	}
 	e.want("/api/v1/lights/desk/color/pink", 404, "no colour 'pink'")

@@ -11,7 +11,7 @@
 // settings.txt: Wi-Fi off, no data, no layout; it checks for the set-up note. --lights serves lights-demo.json with a
 // fake Home Assistant behind the light and profile cards, and checks their taps, sheets and roll-back.
 // --photos walks the background textures and the tour's Photos step, fed by `deskpanel demo-photo`.
-//   deskpanel-sim [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos | --wow] <panel.json> <layouts dir> <outdir> [<weather dir>]
+//   deskpanel-sim [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --buttons | --photos | --wow] <panel.json> <layouts dir> <outdir> [<weather dir>]
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -202,7 +202,8 @@ int net_cards_status(void) { return cards_st; }
 // would: until then the tile shows what the card expects. ---
 static const struct { const char *name; int needs; const char *rgb; } lamp_colors[] = { // the aggregator's table
     {"soft", 2, "ffa957"}, {"neutral", 2, "ffd1a3"}, {"cool", 2, "e6f0ff"}, {"red", 4, "ff0000"},
-    {"amber", 4, "ff9500"}, {"green", 4, "00ff00"}, {"blue", 4, "0000ff"}, {"magenta", 4, "ff00ff"}};
+    {"amber", 4, "ff9500"}, {"green", 4, "00ff00"}, {"cyan", 4, "00ffff"}, {"blue", 4, "0000ff"}, {"magenta", 4, "ff00ff"}};
+#define LAMP_COLORS ((int)(sizeof lamp_colors / sizeof lamp_colors[0]))
 typedef struct { bool on; int bri; char rgb[16]; } lamp_t; // bri 0: not looked at yet
 static lamp_t lamps[CARDS_MAX];                           // by the entry's place in cards_doc
 static struct { char id[24]; lamp_t l[CARDS_MAX]; } snaps[8]; // what each profile saved (here, not in the demo data)
@@ -210,6 +211,7 @@ static struct { net_act_t r; char kind; uint32_t at; } acts[8];
 static int nacts;
 static int act_status; // not 0: the next request answers this and changes nothing (204: Home Assistant ignored it)
 static int bri_posts;  // "bri/N" requests so far
+static int light_posts; // requests to a light so far, of any kind
 
 static lamp_t *lamp(card_val_t *e)
 {
@@ -265,11 +267,11 @@ static int fake_light(const char *id, const char *action)
         l->bri = l->on ? atoi(action + 4) : l->bri;
     } else if (!strncmp(action, "color/", 6)) {
         int i = 0;
-        while (i < 8 && strcmp(lamp_colors[i].name, action + 6)) {
+        while (i < LAMP_COLORS && strcmp(lamp_colors[i].name, action + 6)) {
             i++;
         }
-        if (i == 8 || !(e->th & lamp_colors[i].needs)) {
-            return i == 8 ? 404 : 409;
+        if (i == LAMP_COLORS || !(e->th & lamp_colors[i].needs)) {
+            return i == LAMP_COLORS ? 404 : 409;
         }
         strcpy(l->rgb, lamp_colors[i].rgb);
         l->on = true;
@@ -316,6 +318,24 @@ static int fake_profile(const char *id, const char *action)
     return 204;
 }
 
+// The PC Companion behind net_button: an action with a state flips it; a card the PC can't serve answers 503.
+static int fake_button(const char *id, const char *action)
+{
+    card_val_t *e = (card_val_t *)cards_find(&cards_doc, id);
+    if (!e || e->st == CV_NONE) {
+        return e ? 503 : 404;
+    }
+    if (e->v[0]) {
+        bool on = !strcmp(e->v, "on");
+        snprintf(e->v, sizeof e->v, "%s", on ? "off" : "on");
+        if (!strcmp(id, "bt-mic")) {
+            snprintf(e->sub, sizeof e->sub, "%s", on ? "live" : "muted");
+        }
+        cards_seq++;
+    }
+    return 204;
+}
+
 static bool fake_act(char kind, const char *id, const char *action)
 {
     if (nacts == 8) {
@@ -327,11 +347,13 @@ static bool fake_act(char kind, const char *id, const char *action)
     snprintf(acts[nacts].r.action, sizeof acts[nacts].r.action, "%s", action);
     nacts++;
     bri_posts += !strncmp(action, "bri/", 4);
+    light_posts += kind == 'l';
     return true;
 }
 
 bool net_light(const char *card_id, const char *action) { return fake_act('l', card_id, action); }
 bool net_profile(const char *card_id, const char *action) { return fake_act('p', card_id, action); }
+bool net_button(const char *card_id) { return fake_act('b', card_id, "press"); }
 
 bool net_act_result(net_act_t *out)
 {
@@ -339,7 +361,7 @@ bool net_act_result(net_act_t *out)
         return false;
     }
     *out = acts[0].r;
-    out->status = act_status ? act_status : (acts[0].kind == 'l' ? fake_light : fake_profile)(out->card_id, out->action);
+    out->status = act_status ? act_status : (acts[0].kind == 'l' ? fake_light : acts[0].kind == 'p' ? fake_profile : fake_button)(out->card_id, out->action);
     act_status = 0;
     memmove(acts, acts + 1, (size_t)--nacts * sizeof acts[0]);
     return true;
@@ -594,13 +616,37 @@ static void run(int ms)
     }
 }
 
-// The first visible label under `o` whose text equals `text` (or starts with it, if prefix).
+// A recolor label's text as it reads on screen: "#e3b341 12g# #b4bcc6 34s#" is "12g 34s".
+static const char *unmarked(const char *t)
+{
+    static char buf[4096];
+    size_t o = 0;
+    for (bool in = false; *t && o + 1 < sizeof buf; t++) {
+        if (*t != '#') {
+            buf[o++] = *t;
+        } else if (t[1] == '#') {
+            buf[o++] = *t++; // "##" draws one '#'
+        } else if (in || !strchr(t, ' ')) {
+            in = false;
+        } else {
+            t = strchr(t, ' '); // past the colour
+            in = true;
+        }
+    }
+    buf[o] = '\0';
+    return buf;
+}
+
+// The first visible label under `o` whose text equals `text` (or starts with it, if prefix). A recolor label
+// matches by its text as written or as it reads.
 static lv_obj_t *find(lv_obj_t *o, const char *text, bool prefix)
 {
     if (lv_obj_check_type(o, &lv_label_class) && lv_obj_is_visible(o)) {
         const char *t = lv_label_get_text(o);
-        if (prefix ? !strncmp(t, text, strlen(text)) : !strcmp(t, text)) {
-            return o;
+        for (int pass = 0; pass < (lv_label_get_recolor(o) ? 2 : 1); pass++, t = unmarked(t)) {
+            if (prefix ? !strncmp(t, text, strlen(text)) : !strcmp(t, text)) {
+                return o;
+            }
         }
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
@@ -2455,8 +2501,147 @@ static bool lights_fit(lv_obj_t *tv)
     return true;
 }
 
-// --lights: the Lights demo tab (lights-demo.json): the light and profile cards, their sheets, and that a tap, a
-// long press, a swatch, the slider and a failed request do what the design says.
+// --buttons: the Deck demo tab (buttons-demo.json): the button cards at each size against a pretend PC.
+static int buttons(void)
+{
+    lv_obj_t *tv = find_class(lv_screen_active(), &lv_tabview_class), *top = lv_layer_top();
+    tap("OK"); // the newest note's pop-up
+    shot("buttons");
+    lv_obj_t *play = card_with(tv, "Play"), *mic = card_with(tv, "Mic"), *obs = card_with(tv, "OBS"),
+             *dl = card_with(tv, "Downloads"), *gone = card_with(tv, "Gone"), *next = card_with(tv, "Next");
+    if (!play || !mic || !obs || !dl || !gone || !next) {
+        return fail("a button card of the demo is missing");
+    }
+    if (!find(mic, "live", false) || !find(mic, LV_SYMBOL_MUTE, false) || !find(obs, LV_SYMBOL_VIDEO, false) ||
+        !find(dl, LV_SYMBOL_DIRECTORY, false) || !find(next, LV_SYMBOL_NEXT, false) || !find(play, LV_SYMBOL_PLAY, false)) {
+        return fail("the buttons don't show the demo's icons and states");
+    }
+    if (lv_obj_get_style_border_color(play, 0).blue != 0xff || lv_obj_get_style_border_color(mic, 0).blue == 0xff) {
+        return fail("Play (on) isn't lit, or Mic (off) is");
+    }
+    if (lv_obj_get_style_opa(gone, 0) == LV_OPA_COVER || lv_obj_get_style_opa(mic, 0) != LV_OPA_COVER) {
+        return fail("a button whose action the PC doesn't have isn't dim (or a good one is)");
+    }
+    touch_obj(mic, 100); // a button with a state: it flips, and says nothing
+    run(1000);
+    if (!find(mic, "muted", false) || lv_obj_get_style_border_color(mic, 0).blue != 0xff || find(top, "Mic", false)) {
+        return fail("a press on Mic didn't mute it and light the tile (or it toasted)");
+    }
+    shot("buttons-muted");
+    touch_obj(dl, 100); // one without: it says it ran
+    run(600);
+    if (!find(top, "Downloads", false)) {
+        return fail("a press on Downloads didn't toast its title");
+    }
+    touch_obj(gone, 100); // not there: says why, asks nothing of the aggregator
+    run(100);
+    if (!find(top, "no such action", false) || nacts) {
+        return fail("a press on a button without its action didn't say so, or sent a request");
+    }
+    run(3000);
+    act_status = 504; // the PC took the press and never answered
+    touch_obj(obs, 100);
+    run(600);
+    if (!find(top, "The PC didn't answer", false)) {
+        return fail("a press the PC never answered didn't say so");
+    }
+    touch_obj(mic, 600); // a long press is not a press
+    run(600);
+    if (!find(mic, "muted", false)) {
+        return fail("a long press on a button ran it");
+    }
+    return 0;
+}
+
+// A quick tap on what's labelled `text` on the top layer (80 ms down, 80 ms up): several fit inside the step
+// buttons' wait.
+static void quick_tap(const char *text)
+{
+    lv_obj_t *o = find(lv_layer_top(), text, false);
+    if (!o) {
+        fprintf(stderr, "sim: nothing labelled \"%s\" on the top layer\n", text);
+        exit(1);
+    }
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    finger.x = (a.x1 + a.x2) / 2;
+    finger.y = (a.y1 + a.y2) / 2;
+    finger.down = true;
+    run(80);
+    finger.down = false;
+    run(80);
+}
+
+// The light sheet's layout: every part inside the box, which doesn't scroll; the slider upright, with a touch width
+// of 56 px; "+5" over "−5" right of it, each 56 px or more both ways, above the Off / On / Close row; the n
+// swatches right of those in rows of three, in the table's order.
+static bool sheet_laid_out(const char *title, lv_obj_t *slider, lv_obj_t **sw, int n)
+{
+    lv_obj_t *top = lv_layer_top(), *t = find(top, title, false), *up = find(top, "+5", false);
+    lv_obj_t *down = find(top, "−5", false), *off = find(top, "Off", false), *part[16];
+    if (!t || !up || !down || !off) {
+        return !fail("the light sheet has no title, step buttons or Off button");
+    }
+    lv_obj_t *box = lv_obj_get_parent(t);
+    lv_area_t b, sl, u, d, o, a, hit;
+    int np = 0;
+    up = lv_obj_get_parent(up), down = lv_obj_get_parent(down), off = lv_obj_get_parent(off); // the buttons, not their labels
+    part[np++] = slider, part[np++] = up, part[np++] = down;
+    for (int i = 0; i < n; i++) {
+        part[np++] = sw[i];
+    }
+    lv_obj_get_coords(box, &b);
+    for (int i = 0; i < np; i++) {
+        lv_obj_get_coords(part[i], &a);
+        if (a.x1 < b.x1 || a.y1 < b.y1 || a.x2 > b.x2 || a.y2 > b.y2) {
+            fprintf(stderr, "sim: part %d of the light sheet is at %d,%d-%d,%d, its box at %d,%d-%d,%d\n", i, (int)a.x1, (int)a.y1,
+                    (int)a.x2, (int)a.y2, (int)b.x1, (int)b.y1, (int)b.x2, (int)b.y2);
+            return !fail("a part of the light sheet lies outside its box");
+        }
+    }
+    lv_obj_get_coords(slider, &sl);
+    lv_obj_get_coords(up, &u);
+    lv_obj_get_coords(down, &d);
+    lv_obj_get_coords(off, &o);
+    lv_obj_get_click_area(slider, &hit);
+    if (lv_obj_get_scroll_bottom(box) > 0 || lv_obj_get_scroll_right(box) > 0 || lv_area_get_height(&b) > 440) {
+        return !fail("the light sheet's contents don't fit its box");
+    }
+    if (lv_area_get_height(&sl) <= lv_area_get_width(&sl) || lv_area_get_width(&hit) < 56) {
+        return !fail("the light sheet's slider isn't upright with a 56 px touch width");
+    }
+    if (u.x1 <= sl.x2 || d.x1 != u.x1 || u.y2 >= d.y1 || d.y2 >= o.y1 || lv_area_get_width(&u) < 56 || lv_area_get_height(&u) < 56 ||
+        lv_area_get_width(&d) < 56 || lv_area_get_height(&d) < 56) {
+        fprintf(stderr, "sim: slider %d,%d-%d,%d, +5 %d,%d-%d,%d, -5 %d,%d-%d,%d, Off from y %d\n", (int)sl.x1, (int)sl.y1, (int)sl.x2,
+                (int)sl.y2, (int)u.x1, (int)u.y1, (int)u.x2, (int)u.y2, (int)d.x1, (int)d.y1, (int)d.x2, (int)d.y2, (int)o.y1);
+        return !fail("the step buttons aren't \"+5\" over \"-5\" right of the slider, 56 px or more, above the bottom row");
+    }
+    for (int i = 0; i < n; i++) {
+        lv_area_t c, row, col, prev;
+        lv_obj_get_coords(sw[i], &c);
+        lv_obj_get_coords(sw[i - i % 3], &row); // its row's first
+        lv_obj_get_coords(sw[i % 3], &col);     // its column's top
+        bool ok = c.x1 > u.x2 && c.y1 == row.y1 && c.x1 == col.x1 && lv_area_get_width(&c) >= 56 && lv_area_get_height(&c) >= 56 && c.y2 < o.y1;
+        if (i % 3) {
+            lv_obj_get_coords(sw[i - 1], &prev);
+            ok &= c.x1 > prev.x2;
+        }
+        if (i >= 3) {
+            lv_obj_get_coords(sw[i - 3], &prev);
+            ok &= c.y1 > prev.y2;
+        }
+        if (!ok) {
+            fprintf(stderr, "sim: swatch %d is at %d,%d-%d,%d (+5 ends at x %d, Off starts at y %d)\n", i, (int)c.x1, (int)c.y1,
+                    (int)c.x2, (int)c.y2, (int)u.x2, (int)o.y1);
+            return !fail("the colour swatches aren't rows of three right of the step buttons, 56 px or more each way");
+        }
+    }
+    return true;
+}
+
+// --lights: the Lights demo tab (lights-demo.json): the light and profile cards, their sheets, and that a tap (the
+// controls; on/off for a switch), a hold (on/off), a swatch, the slider, the step buttons and a failed request do
+// what the design says.
 static int lights(void)
 {
     lv_obj_t *tv = find_class(lv_screen_active(), &lv_tabview_class), *top = lv_layer_top();
@@ -2494,36 +2679,65 @@ static int lights(void)
     if (!find(fan, "off", false) || !lit(fan, 0, 0, "Fan off again")) {
         return fail("a second tap on the switch's tile didn't turn it off and empty it");
     }
+    touch_obj(fan, 600); // a hold switches too, and opens nothing: a switch has no controls
+    if (ui_sheet_is_open() || !find(fan, "on", false)) {
+        return fail("a hold on a switch didn't turn it on, or opened a sheet");
+    }
     touch_obj(fan, 600);
     if (ui_sheet_is_open() || !find(fan, "off", false)) {
-        return fail("a long press on a switch opened a sheet or toggled it");
+        return fail("a second hold on a switch didn't turn it off");
     }
 
-    touch_obj(desk, 600); // the colour light: slider, all eight swatches
-    lv_obj_t *slider = find_class(top, &lv_slider_class);
+    touch_obj(desk, 600); // a hold on a light with controls: off, then on again as it was; never the sheet
+    if (ui_sheet_is_open() || !find(desk, "off", false) || !lit(desk, 0, 0, "Desk held off")) {
+        return fail("a hold on the colour light didn't turn it off, or opened its sheet");
+    }
+    touch_obj(desk, 100); // tapped while off: the controls, the slider where the light last was, and still off
+    lv_obj_t *off_slider = find_class(top, &lv_slider_class);
+    if (!ui_sheet_is_open() || !off_slider || lv_slider_get_value(off_slider) != 15 || !find(top, "15%", false) || !find(desk, "off", false)) {
+        return fail("an off light's sheet didn't open with the slider at the brightness it last had, or the tap switched it");
+    }
+    tap("Close");
+    touch_obj(desk, 600);
+    run(1000); // "on" at once; the 15% comes with the next cards document
+    if (ui_sheet_is_open() || !find(desk, "15%", false) || !lit(desk, 15, 0xffa957, "Desk held on again")) {
+        return fail("a second hold on the colour light didn't bring it back at 15%");
+    }
+
+    touch_obj(desk, 100); // a tap: the controls (slider, step buttons, all nine swatches), and the light left as it is
+    lv_obj_t *slider = find_class(top, &lv_slider_class), *sw[LAMP_COLORS];
     bool swatches = true;
-    for (int i = 0; i < 8; i++) {
-        swatches &= find_round(top, (uint32_t)strtoul(lamp_colors[i].rgb, NULL, 16)) != NULL;
+    for (int i = 0; i < LAMP_COLORS; i++) {
+        sw[i] = find_round(top, (uint32_t)strtoul(lamp_colors[i].rgb, NULL, 16));
+        swatches &= sw[i] != NULL;
     }
     if (!ui_sheet_is_open() || !slider || lv_slider_get_value(slider) != 15 || !swatches || !find(desk, "15%", false)) {
-        return fail("a long press on the colour light didn't open its sheet (slider at 15, eight swatches), or toggled it");
+        return fail("a tap on the colour light didn't open its controls (slider at 15, nine swatches), or switched it");
     }
+    if (!sheet_laid_out("Desk", slider, sw, LAMP_COLORS)) {
+        return 1;
+    }
+    lv_area_t a, at_slider, at_up; // at_...: where the dim-only light's must be too
+    lv_obj_get_coords(slider, &at_slider);
+    lv_obj_get_coords(lv_obj_get_parent(find(top, "+5", false)), &at_up);
     shot("lights-sheet");
+    touch_obj(find_round(top, 0x00ffff), 100); // the ninth colour
+    if (!find_round(desk, 0x00ffff)) {
+        return fail("a tap on the cyan swatch didn't turn the tile's dot cyan");
+    }
     touch_obj(find_round(top, 0x0000ff), 100);
     if (!find_round(desk, 0x0000ff) || lv_obj_get_height(lv_obj_get_child(desk, 0)) < 14 ||
         !lv_color_eq(lv_obj_get_style_border_color(desk, 0), lv_color_hex(0x0000ff)) ||
         !lv_color_eq(lv_obj_get_style_bg_color(lv_obj_get_child(lv_obj_get_child(desk, 0), 0), 0), lv_color_hex(0x0000ff))) {
         return fail("a tap on the blue swatch didn't turn the tile's dot, outline and fill blue");
     }
-    lv_area_t a; // a drag along the slider: one request, when the finger lifts
-    lv_obj_get_coords(slider, &a);
-    int posts = bri_posts;
-    finger.x = a.x1 + lv_area_get_width(&a) * 15 / 100;
-    finger.y = (a.y1 + a.y2) / 2;
+    int posts = bri_posts, len = lv_area_get_height(&at_slider); // a drag up the slider: one request, when the finger lifts
+    finger.x = (at_slider.x1 + at_slider.x2) / 2;
+    finger.y = at_slider.y2 - len * 15 / 100;
     finger.down = true;
     for (int i = 0; i < 12; i++) {
         run(40);
-        finger.x += lv_area_get_width(&a) * 5 / 100;
+        finger.y -= len * 5 / 100;
     }
     int mid = bri_posts;
     finger.down = false;
@@ -2533,26 +2747,110 @@ static int lights(void)
     if (mid != posts || bri_posts != posts + 1 || lv_slider_get_value(slider) < 60 || !find(desk, pct, false) || !find(top, pct, false)) {
         fprintf(stderr, "sim: the slider drag sent %d requests while dragging, %d in all; slider at %d\n", mid - posts,
                 bri_posts - posts, (int)lv_slider_get_value(slider));
-        return fail("a slider drag didn't send one brightness request on release, or the tile doesn't show it");
+        return fail("a drag up the slider didn't send one brightness request on release, or the tile doesn't show it");
     }
-    int slid = (int)lv_slider_get_value(slider);
-    tap("Close");
+
+    // The step buttons go to the next multiple of 5. Quick presses go out as one request, 0.4 s after the last, and
+    // the slider stays where they put it meanwhile, whatever the cards document says. Twice, half a poll apart (the
+    // UI looks every 500 ms), so a look at the document falls inside one of the two waits.
+    for (int k = 0; k < 2; k++) {
+        int v = (int)lv_slider_get_value(slider), want = k ? LV_MAX((v - 1) / 5 * 5 - 10, 1) : LV_MIN((v / 5 + 3) * 5, 100);
+        posts = bri_posts;
+        for (int i = 0; i < 3; i++) {
+            quick_tap(k ? "−5" : "+5");
+        }
+        cards_seq++; // "changed" (it still says v): the card paints from it again
+        for (int t = 0; t < 280; t += 20) {
+            run(20);
+            if (bri_posts != posts || lv_slider_get_value(slider) != want) {
+                fprintf(stderr, "sim: %d ms after three steps from %d: slider at %d (want %d), %d requests\n", t + 100, v,
+                        (int)lv_slider_get_value(slider), want, bri_posts - posts);
+                return fail("three quick step presses sent a request before 0.4 s, or the slider didn't stay where they put it");
+            }
+        }
+        run(990);
+        snprintf(pct, sizeof pct, "%d%%", want);
+        if (bri_posts != posts + 1 || !find(desk, pct, false) || !find(top, pct, false)) {
+            fprintf(stderr, "sim: three steps from %d to %d sent %d requests\n", v, want, bri_posts - posts);
+            return fail("three quick step presses didn't end as one brightness request the tile shows");
+        }
+    }
+    card_val_t *dv = (card_val_t *)cards_find(&cards_doc, "lt-desk");
+    static const struct { int from; const char *button; int to; } steps[] = {
+        {13, "+5", 15}, {13, "−5", 10}, {3, "−5", 1}, {1, "−5", 1}, {97, "+5", 100}, {100, "+5", 100}};
+    for (int i = 0; i < 6; i++) { // from an odd value, and at the ends: nothing to do there, so no request
+        lamp(dv)->bri = steps[i].from;
+        lamp_show(dv);
+        run(700);
+        if (lv_slider_get_value(slider) != steps[i].from) {
+            fprintf(stderr, "sim: the light went to %d%% (the tile shows it: %d), the sheet's slider is at %d\n", steps[i].from,
+                    find(desk, steps[i].from == 13 ? "13%" : steps[i].from == 3 ? "3%" : steps[i].from == 1 ? "1%" : steps[i].from == 97 ? "97%" : "100%", false) != NULL,
+                    (int)lv_slider_get_value(slider));
+            return fail("the open sheet's slider didn't follow the light");
+        }
+        posts = bri_posts;
+        tap(steps[i].button);
+        run(1200); // the wait is over inside the tap's 700 ms; this is for the answer, and a look at the document after it
+        if (lv_slider_get_value(slider) != steps[i].to || bri_posts != posts + (steps[i].to != steps[i].from)) {
+            fprintf(stderr, "sim: %s from %d: slider at %d (want %d), %d requests\n", steps[i].button, steps[i].from,
+                    (int)lv_slider_get_value(slider), steps[i].to, bri_posts - posts);
+            return fail("a step button didn't go to the next multiple of 5, or sent a request with nothing to change");
+        }
+    }
+    lamp(dv)->bri = 40; // Off right after a step: off it stays, the step is dropped
+    lamp_show(dv);
+    run(700);
+    posts = bri_posts;
+    quick_tap("+5");
+    tap("Off");
+    run(600);
+    if (bri_posts != posts || !find(desk, "off", false)) {
+        fprintf(stderr, "sim: a step and Off at once sent %d brightness requests\n", bri_posts - posts);
+        return fail("Off pressed right after a step didn't leave the light off: the step went out after it");
+    }
+    tap("On");
+    run(1000);
+    if (!find(desk, "40%", false)) {
+        return fail("the sheet's On after that didn't bring the light back at 40%");
+    }
+    lamp(dv)->bri = 68;
+    lamp_show(dv);
+    run(700);
+    posts = bri_posts;
+    quick_tap("+5");
+    tap("Close"); // at once: the step still goes out, once
     if (ui_sheet_is_open()) {
         return fail("the light sheet's Close didn't close it");
     }
-    if (!lit(desk, slid, 0x0000ff, "Desk in blue after the slider")) {
+    run(1000);
+    int slid = 70;
+    snprintf(pct, sizeof pct, "%d%%", slid);
+    if (bri_posts != posts + 1 || !find(desk, pct, false)) {
+        fprintf(stderr, "sim: a step and Close at once sent %d brightness requests\n", bri_posts - posts);
+        return fail("a step pressed just before Close was lost, or went out twice");
+    }
+    if (!lit(desk, slid, 0x0000ff, "Desk in blue after the steps")) {
         return 1;
     }
     shot("lights-blue");
 
-    touch_obj(shelf, 600); // the dim-only light: a slider, no swatches
+    touch_obj(shelf, 100); // the dim-only light: the slider and step buttons where the colour light has them, no swatches
     swatches = false;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < LAMP_COLORS; i++) {
         swatches |= find_round(top, (uint32_t)strtoul(lamp_colors[i].rgb, NULL, 16)) != NULL;
     }
     slider = find_class(top, &lv_slider_class);
-    if (!ui_sheet_is_open() || !slider || lv_slider_get_value(slider) != 60 || swatches) {
-        return fail("the dim-only light's sheet isn't a slider at 60 without swatches");
+    if (!ui_sheet_is_open() || !slider || lv_slider_get_value(slider) != 60 || swatches || !find(shelf, "60%", false)) {
+        return fail("the dim-only light's sheet isn't a slider at 60 without swatches, or the tap switched it");
+    }
+    if (!sheet_laid_out("Shelf", slider, NULL, 0)) {
+        return 1;
+    }
+    lv_area_t at_up2;
+    lv_obj_get_coords(slider, &a);
+    lv_obj_get_coords(lv_obj_get_parent(find(top, "+5", false)), &at_up2);
+    if (a.x1 != at_slider.x1 || at_up2.x1 != at_up.x1) {
+        return fail("the dim-only light's slider and step buttons aren't where the colour light's are");
     }
     shot("lights-dim-sheet");
     tap("Off");
@@ -2565,6 +2863,25 @@ static int lights(void)
         return fail("the sheet's On didn't bring the light back at 60%");
     }
     tap("Close");
+
+    dv->th = 3; // a white bulb that dims: the three whites in one row, no colours
+    cards_seq++;
+    run(600);
+    touch_obj(desk, 100);
+    slider = find_class(top, &lv_slider_class);
+    for (int i = 0; i < 3; i++) {
+        sw[i] = find_round(top, (uint32_t)strtoul(lamp_colors[i].rgb, NULL, 16));
+    }
+    if (!ui_sheet_is_open() || !slider || !sw[0] || !sw[1] || !sw[2] || find_round(top, 0xff0000) || find_round(top, 0x00ffff)) {
+        return fail("a white-only light's sheet isn't a slider and the three whites");
+    }
+    if (!sheet_laid_out("Desk", slider, sw, 3)) {
+        return 1;
+    }
+    tap("Close");
+    dv->th = 7;
+    cards_seq++;
+    run(600);
 
     tap("Morning"); // saved in the demo data
     if (!find(top, "Morning", false)) {
@@ -2622,7 +2939,19 @@ static int lights(void)
     if (!find(fan, "off", false)) {
         return fail("an expected state the data never confirmed stayed past 10 s");
     }
+    act_status = 204; // a hold while the last one is unanswered goes by what the tile shows: off again
+    touch_obj(fan, 600);
+    bool held_on = find(fan, "on", false) != NULL;
+    touch_obj(fan, 600);
+    if (!held_on || !find(fan, "off", false)) {
+        return fail("a hold on a tile still waiting for its answer didn't go by what the tile shows");
+    }
 
+    // A step still waiting when the layout changes (below): the rebuild closes the sheet and the step goes out, once,
+    // to the rebuilt card. One press before the change, then more until the sheet goes, so the last is never 0.4 s old.
+    touch_obj(desk, 100);
+    posts = bri_posts;
+    quick_tap("−5");
     card_val_t *fv = (card_val_t *)cards_find(&cards_doc, "lt-fan"); // no state: the reason whole, under the title
     fv->st = CV_NONE;
     snprintf(fv->sub, sizeof fv->sub, "set HA_TOKEN");
@@ -2633,7 +2962,17 @@ static int lights(void)
     }
     snprintf(sd->title, sizeof sd->title, "Bookshelf reading lamp");
     lay_seq++;
+    for (int i = 0; i < 12 && ui_sheet_is_open(); i++) {
+        quick_tap("−5");
+    }
     run(1200);
+    desk = card_with(tv, "Desk");
+    snprintf(pct, sizeof pct, "%d%%", lamp(dv)->bri);
+    if (ui_sheet_is_open() || bri_posts != posts + 1 || lamp(dv)->bri >= slid || !desk || !find(desk, pct, false)) {
+        fprintf(stderr, "sim: steps across a layout change sent %d brightness requests; the light is at %d%%\n", bri_posts - posts,
+                lamp(dv)->bri);
+        return fail("a step still waiting when the layout changed was lost or sent twice, or the sheet stayed up");
+    }
     fan = card_with(tv, "Fan");
     if (!fan) {
         return fail("the Fan tile went with the layout change");
@@ -2643,13 +2982,15 @@ static int lights(void)
     if (!find(fan, "Fan", false) || !find(fan, "set HA_TOKEN", false) || !lit(fan, 0, 0, "Fan with no state") || !lights_fit(tv)) {
         return fail("a light with no state doesn't show its title and the whole reason");
     }
-    touch_obj(fan, 100); // ignored: had it gone out, the fake would have turned the fan on
+    int lights_before = light_posts;
+    touch_obj(fan, 100); // ignored, and a hold too: no request goes out
+    touch_obj(fan, 600);
     fv->st = CV_OK;
     fv->sub[0] = '\0';
     cards_seq++;
     run(600);
-    if (!find(fan, "off", false)) {
-        return fail("a tap on a light with no state sent a request");
+    if (light_posts != lights_before || !find(fan, "off", false)) {
+        return fail("a tap or a hold on a light with no state sent a request");
     }
 
     for (int k = 0; k < lay_doc.tabs[0].ncards; k++) { // the one-row sizes, which the demo doesn't place
@@ -3095,6 +3436,48 @@ static int wow(void)
     if (item9 && lv_obj_is_visible(item9)) {
         return fail("the WoW page shows a ninth item row");
     }
+    // A tap on the bags list swaps it for the professions (sim/wow.json's five); another brings the bags back.
+    tap("In your bags");
+    shot("wow-professions");
+    const char *skills[] = {"Professions", "Skinning", "241 / 300", "+6", "Leatherworking", "212 / 225", "+15", "+2", "Fishing",
+                            "150 / 150", "+75", "at cap", "Cooking", "178 / 225", "First Aid", "95 / 150", "tap for the bags"};
+    for (size_t i = 0; i < sizeof skills / sizeof skills[0]; i++) {
+        if (!find(scr, skills[i], false)) {
+            fprintf(stderr, "sim: the WoW page's professions don't show \"%s\"\n", skills[i]);
+            return 1;
+        }
+    }
+    lv_obj_t *capped = find(scr, "at cap", false), *full = find(scr, "150 / 150", false), *below = find(scr, "241 / 300", false);
+    if (find(scr, "Thick Leather", false) || find(scr, "In your bags", false) ||
+        !lv_color_eq(lv_obj_get_style_text_color(capped, 0), lv_color_hex(0xf2cc0c)) || // (card_wow.c's WOW_YELLOW)
+        !lv_color_eq(lv_obj_get_style_text_color(full, 0), lv_color_hex(0xf2cc0c)) ||
+        !lv_color_eq(lv_obj_get_style_text_color(below, 0), lv_color_hex(COL_TEXT))) {
+        return fail("the WoW page's professions: the bags list still shows, or a profession at its cap isn't yellow (or one below it is)");
+    }
+    wow_doc.profs[5] = (wow_prof_t){"Jewelcraftingsmith", 300, 300, 0, 0}; // six, one with the longest name the strip carries
+    wow_doc.nprofs = 6;
+    wow_seq++;
+    run(500);
+    lv_obj_t *hint = find(scr, "tap for the bags", false);
+    lv_area_t ha, ta;
+    lv_obj_get_coords(hint, &ha);
+    lv_obj_get_coords(lv_obj_get_parent(lv_obj_get_parent(hint)), &ta); // the tile around the view
+    if (!find(scr, "300 / 300", false) || ha.y2 > ta.y2 - 12) {           // (12: the tile's edge and padding)
+        return fail("six professions don't fit the WoW page's tile");
+    }
+    wow_doc.nprofs = 0;
+    wow_seq++;
+    run(500);
+    if (!find(scr, "No professions yet", false) || find(scr, "Skinning", false)) {
+        return fail("the WoW page's professions: with none there's no note, or a row stays");
+    }
+    wow_doc.nprofs = 5;
+    wow_seq++;
+    run(500);
+    tap("Professions");
+    if (!find(scr, "Thick Leather", false) || find(scr, "Professions", false)) {
+        return fail("a second tap doesn't bring the bags list back");
+    }
     wow_doc.flying = true; // a flight path counts as mounted too: the pill says which
     wow_seq++;
     run(500);
@@ -3118,10 +3501,21 @@ static int wow(void)
     wow_doc.items[1].price = wow_doc.items[1].value = WOW_NONE;
     wow_seq++;
     run(500);
-    lv_obj_t *bags = find(scr, "3 / 56 free", false);
+    lv_obj_t *bags = find(scr, "3 / 56 free", false), *dura = find(scr, "15%", false);
     if (!bags || !find(scr, "-12s 50c", false) || !find(scr, "last fight 150 dps", false) || find(scr, "DPS", false) ||
-        !lv_color_eq(lv_obj_get_style_text_color(bags, 0), lv_color_hex(COL_WARN))) {
-        return fail("the WoW page: no loss, no last fight, the fight's figures out of combat, or 3 free bag slots aren't amber");
+        !lv_color_eq(lv_obj_get_style_text_color(bags, 0), lv_color_hex(0xf2cc0c)) || // (card_wow.c's WOW_YELLOW)
+        !dura || !lv_color_eq(lv_obj_get_style_text_color(dura, 0), lv_color_hex(COL_BAD))) {
+        return fail("the WoW page: no loss, no last fight, the fight's figures out of combat, 3 free bag slots aren't yellow, or 15% durability isn't red");
+    }
+    if (!find(scr, "#e3b341 66g# #b4bcc6 75s#", false) || !find(scr, "-#b4bcc6 12s# #c27c4e 50c#", false)) {
+        return fail("the WoW page: the purse or the loss isn't in its coins' colours");
+    }
+    wow_doc.durability = 55;
+    wow_seq++;
+    run(500);
+    dura = find(scr, "55%", false);
+    if (!dura || !lv_color_eq(lv_obj_get_style_text_color(dura, 0), lv_color_hex(0xf2cc0c))) {
+        return fail("the WoW page: 55% durability isn't yellow");
     }
     // In combat one tile takes the farming tiles' place: the stats, the fight's clock, the ammunition.
     // Forever hides the damage meter until the fight is over: its figures read 0 meanwhile.
@@ -3141,10 +3535,29 @@ static int wow(void)
     wow_doc.xp += 1250;
     wow_seq++;
     run(1000);
-    shot("wow-after");
     if (!find(scr, "Fight over", false) || !find(scr, "135 dps", false) || !find(scr, "2565 damage", false) || !find(scr, "+1250 XP", false)) {
         return fail("the WoW page after a fight: no summary with its damage per second and the XP earned");
     }
+    lv_obj_t *trend = find(scr, "last fight +7 dps", false); // sim/wow.json's fights end 143, 150
+    if (!trend || !lv_color_eq(lv_obj_get_style_text_color(trend, 0), lv_color_hex(COL_OK)) || !find(scr, "DPS, last 24 fights \xc2\xb7 average 133", false)) {
+        return fail("the WoW page after a fight: no graph of the session's fights, or a better fight isn't green");
+    }
+    wow_doc.fights[wow_doc.nfights++] = 135; // the bridge adds the fight that just ended
+    wow_seq++;
+    run(500);
+    shot("wow-after");
+    trend = find(scr, "last fight -15 dps", false);
+    if (!trend || !lv_color_eq(lv_obj_get_style_text_color(trend, 0), lv_color_hex(COL_BAD))) {
+        return fail("the WoW page after a fight: a worse fight isn't red");
+    }
+    wow_doc.nfights = 1;
+    wow_seq++;
+    run(500);
+    if (find(scr, "DPS, last", true)) {
+        return fail("the WoW page graphs a single fight");
+    }
+    wow_doc.nfights = 25;
+    wow_seq++;
     run(9000);
     if (find(scr, "Fight over", false) || !find(scr, "Thick Leather", false) || !find(scr, "last fight 135 dps", false)) {
         return fail("the WoW page doesn't return to the farming tiles after the fight's summary");
@@ -3242,13 +3655,13 @@ int main(int argc, char **argv)
     const char *mode = argc > 1 && !strncmp(argv[1], "--", 2) ? argv[1] : "";
     bool walk_layouts = !strcmp(mode, "--layouts"), rebuilt = !strcmp(mode, "--rebuilt"),
          noradar = !strcmp(mode, "--no-radar"), nowifi = !strcmp(mode, "--no-wifi"), startup = !strcmp(mode, "--startup"),
-         lamps_walk = !strcmp(mode, "--lights"), photos_walk = !strcmp(mode, "--photos"), wow_walk = !strcmp(mode, "--wow");
+         lamps_walk = !strcmp(mode, "--lights"), buttons_walk = !strcmp(mode, "--buttons"), photos_walk = !strcmp(mode, "--photos"), wow_walk = !strcmp(mode, "--wow");
     argc -= mode[0] != 0;
     argv += mode[0] != 0;
     clock_back = rebuilt;
     startup_off = !startup && !nowifi; // the other walk-throughs start where the startup screen has gone
-    if ((argc != 4 && argc != 5) || (mode[0] && !walk_layouts && !rebuilt && !noradar && !nowifi && !startup && !lamps_walk && !photos_walk && !wow_walk)) {
-        fprintf(stderr, "usage: %s [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --photos | --wow] <panel.json> <layouts dir> <outdir> [<weather dir>]\n",
+    if ((argc != 4 && argc != 5) || (mode[0] && !walk_layouts && !rebuilt && !noradar && !nowifi && !startup && !lamps_walk && !buttons_walk && !photos_walk && !wow_walk)) {
+        fprintf(stderr, "usage: %s [--layouts | --rebuilt | --no-radar | --no-wifi | --startup | --lights | --buttons | --photos | --wow] <panel.json> <layouts dir> <outdir> [<weather dir>]\n",
                 argv[0]);
         return 2;
     }
@@ -3268,7 +3681,7 @@ int main(int argc, char **argv)
     }
     wifi_unset = nowifi;
     if (!walk_layouts && !nowifi && !startup) {
-        load_layout(noradar ? "noradar.json" : lamps_walk ? "lights-demo.json" : wow_walk ? "wow-demo.json" : "default.json"); // as if the aggregator answered at once
+        load_layout(noradar ? "noradar.json" : lamps_walk ? "lights-demo.json" : buttons_walk ? "buttons-demo.json" : wow_walk ? "wow-demo.json" : "default.json"); // as if the aggregator answered at once
     }
     if (startup) {
         wifi_state = NET_OFF;
@@ -3314,6 +3727,9 @@ int main(int argc, char **argv)
     }
     if (lamps_walk) {
         return lights();
+    }
+    if (buttons_walk) {
+        return buttons();
     }
     if (photos_walk) {
         return photos();

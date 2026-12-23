@@ -18,7 +18,8 @@ const WHAT = {
   dots: 'Tailscale and service dots', board: 'The Planka boards. Fills a tab', radar: 'The weather radar. Fills a tab',
   number: 'One number, with a sub-line', gauge: 'An arc filled to the value', bar: 'A bar filled to the value',
   graph: 'The last hour, one or two lines', status: 'A dot: up or down',
-  light: 'A light or switch: tap to toggle', profile: 'A button that sets every light',
+  light: 'A light or switch: brightness, colour, on and off', profile: 'A button that sets every light',
+  button: 'A button that runs an action on your PC',
 };
 const GLYPH = {
   gpu: '<rect x="3" y="7" width="18" height="10" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M15 10h3M15 14h3"/>',
@@ -34,12 +35,14 @@ const GLYPH = {
   status: '<circle cx="12" cy="12" r="5" fill="currentColor"/>',
   light: '<path d="M12 3a6 6 0 00-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0012 3z"/><path d="M9.5 19h5M10.5 21.5h3"/>',
   profile: '<path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h10M18 17h2"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="17" r="2"/>',
+  button: '<rect x="3" y="6" width="18" height="12" rx="3"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/>',
   other: '<rect x="4" y="4" width="16" height="16" rx="3"/>',
 };
 // What the panel does with a touch on a card that handles its own.
 const OWN_TAP = {
-  light: 'Tap toggles it. Hold for brightness and colour.',
+  light: 'Tap opens its controls: brightness, colour, on and off. Hold turns it on or off. A plain switch has no controls, so a tap switches it.',
   profile: 'Tap applies it to every light card. Hold the button on the panel to save the current lights.',
+  button: 'Tap runs its action on the PC, through the Companion app there. What an action does is set on the PC.',
 };
 const TAP_WORDS = {none: 'does nothing', notifications: 'opens the notification history', 'alert-details': 'opens every NAS alert in full'};
 const SLOT_WORDS = {temp: 'temperature', util: 'utilisation', vram: 'VRAM', power: 'power', fan: 'fan', procs: 'processes'};
@@ -69,7 +72,7 @@ const prom = () => ({instances: [], mounts: [], metrics: [], ...src.prometheus})
 const ha = () => ({entities: [], ...src.ha});
 // ents is the entities a card of this type may read: all of them, or the domains the server lists for it (a light).
 const ents = type => { const d = T(type).entity; return d ? ha().entities.filter(e => d.includes(e.id.split('.')[0])) : ha().entities; };
-const titled = type => T(type).general || type === 'light' || type === 'profile';
+const titled = type => T(type).general || type === 'light' || type === 'profile' || type === 'button';
 // fitTitle is an entity's name cut to the title's byte limit, so a filled-in title is one the server takes.
 function fitTitle(s) { s = String(s ?? ''); while (M.bytes(s) > lim('title')) s = s.slice(0, -1); return s; }
 const byArea = (a, b) => M.wh(a)[0] * M.wh(a)[1] - M.wh(b)[0] * M.wh(b)[1];
@@ -309,11 +312,17 @@ function profileBody(c) {
   const sub = reading(c).sub;
   return `<div class="pbtn${sub ? ' unsaved' : ''}"><span class="ell">${esc(c.title || c.id)}</span>${sub ? `<span class="small ell">${esc(sub)}</span>` : ''}</div>`;
 }
+// A button: its title and the action's state; dashed while the PC is away or has no such action.
+function buttonBody(c) {
+  const o = reading(c), off = o.st === 'none';
+  return `<div class="pbtn${off ? ' unsaved' : ''}"><span class="ell">${esc(c.title || c.value?.action || c.id)}</span>${o.sub ? `<span class="small ell">${esc(o.sub)}</span>` : ''}</div>`;
+}
 function body(c, sz) {
   const [w, h] = M.wh(sz || c.size);
   switch (c.type) {
     case 'light': return lightBody(c, w, h);
     case 'profile': return profileBody(c);
+    case 'button': return buttonBody(c);
     case 'gpu': return gpuBody(c, w, h);
     case 'pool': return poolBody(c, w, h);
     case 'nas-alerts': return alertsBody(h);
@@ -441,6 +450,15 @@ function lightUI(c) {
   else if (A.configured && !A.error) h += `<p class="note">Home Assistant lists no ${esc(doms)} entity. Type its id below.</p>`;
   return h + textField('ent0', 'Entity id', 'data-vf="0:ha"', v.ha, 0, T(c.type).entity[0] + '.desk');
 }
+// buttonUI picks one of the actions the PC's Companion offers (the server's last list), and optionally an icon.
+function buttonUI(c) {
+  const P = {actions: [], icons: [], online: false, ...src.companion}, v = c.value ?? {};
+  let h = '<h3>Which action</h3>';
+  if (P.actions.length) h += `<div class="field"><label for="bact">Action on the PC${P.online ? '' : ' (the PC is offline: its last list)'}</label><select id="bact" data-vf="0:action">${P.actions.map(a => opt(a.id, `${a.name} (${a.id})`, v.action)).join('')}${extra(v.action, P.actions.map(a => a.id), 'not on the PC now')}</select></div>`;
+  else h += '<p class="note">The PC\'s Companion hasn\'t told the server its actions yet. Start it on the PC with the server\'s <code>COMPANION_TOKEN</code> in its settings, or type an action\'s id below.</p>';
+  h += textField('bid', 'Action id (from the Companion\'s settings on the PC)', 'data-vf="0:action"', v.action, 40, 'mic');
+  return h + `<div class="field"><label for="bicon">Icon</label><select id="bicon" data-vf="0:icon">${opt('', 'the action\'s own', v.icon ?? '')}${P.icons.map(n => opt(n, n, v.icon)).join('')}</select></div>`;
+}
 function jsonUI(c, i, v) {
   const j = v.json ?? {}, names = src.card_env ?? [];
   return textField(`url${i}`, "URL of the app's JSON status page", `data-vf="${i}:url"`, j.url, 0, 'http://app.lan/api/status') +
@@ -513,6 +531,7 @@ function renderInsp() {
       (c.src ? '' : '<p class="hint">Not set, so the panel shows its default: both rows.</p>');
   }
   if (ty.entity) h += lightUI(c);
+  if (c.type === 'button') h += buttonUI(c);
   if (ty.general) {
     const tk = takes(c), two = Array.isArray(c.value), net = scName(vals(c)[0]) === 'net', first = vals(c)[0];
     h += `<h3>${c.type === 'graph' ? 'First line' : 'Value'}</h3>` + valueUI(c, 0);
@@ -563,6 +582,10 @@ function setValField(c, spec, v) {
     else p.inst = v;
     nv = scText(p.name, p.arg, p.inst);
   } else if (f === 'prometheus') nv = {prometheus: v};
+  else if (f === 'action' || f === 'icon') {   // a button card's value
+    nv = {...old, [f]: v};
+    if (f === 'icon' && !v) delete nv.icon;
+  }
   else {
     const o = kindOf(old) === 'ha' ? {...old} : {...old.json};
     if (v === '' && f !== 'ha' && f !== 'url' && f !== 'path') delete o[f];
@@ -815,6 +838,11 @@ function makeCard(type) {
     if (e?.name) c.title = fitTitle(e.name);
   }
   if (type === 'profile') c.title = 'Profile';
+  if (type === 'button') {   // the first action no button has yet, else the first
+    const acts = src.companion?.actions ?? [], used = allCards().filter(x => x.type === type).map(x => x.value?.action), a = acts.find(x => !used.includes(x.id)) ?? acts[0];
+    c.value = {action: a?.id ?? ''};
+    c.title = fitTitle(a?.name ?? 'Button');
+  }
   c.id = M.newId(S, (ty.src === 'gpu' || ty.src === 'pool') && c.src ? type + '-' + c.src : type, lim('id'));
   return c;
 }

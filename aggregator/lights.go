@@ -53,6 +53,7 @@ var lightColors = []lightColor{
 	{"red", capColor, "ff0000", 0, [2]float64{0, 100}},
 	{"amber", capColor, "ff9500", 0, [2]float64{35, 100}},
 	{"green", capColor, "00ff00", 0, [2]float64{120, 100}},
+	{"cyan", capColor, "00ffff", 0, [2]float64{180, 100}},
 	{"blue", capColor, "0000ff", 0, [2]float64{240, 100}},
 	{"magenta", capColor, "ff00ff", 0, [2]float64{300, 100}},
 }

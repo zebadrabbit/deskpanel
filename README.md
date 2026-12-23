@@ -26,15 +26,19 @@ rendering the aggregator's demo data. More of them are in [docs/screen.md](docs/
   tornado warning for your spot takes over the screen.
 - **An astronomical clock**: the real sky over your spot, the sun and the moon, on a 24-hour dial.
 - **A World of Warcraft: Forever page**, if you play: session gold, gold per hour and what the loot in your bags
-  is worth on the auction house, read off the game's screen by a display-only bridge ([the WoW page](wow/README.md)).
+  is worth on the auction house, read off the game's screen by a display-only bridge in the PC's tray app, the
+  [Companion](companion/README.md) ([the WoW page](wow/README.md)).
 - **Speaks what you already run.** Notifications from Alertmanager and Grafana webhooks and ntfy-compatible
   publishing, so Uptime Kuma, scripts and CI can point at it unchanged. Data from TrueNAS, `nvidia-smi`,
   Tailscale, HTTP health checks and Planka, plus cards for any Prometheus number, an app's JSON status page or
   a Home Assistant entity. Each source is optional.
 - **Claude Code hooks included.** One installer adds three hooks: the panel tells you when Claude needs
   you, and when a turn longer than 2 minutes finishes. Handy when a full-screen game hides your taskbar.
-- **Runs your lights.** Tap a Home Assistant light to toggle it, hold for brightness and colour, and set the
+- **Runs your lights.** Tap a Home Assistant light for brightness and colour, hold it to switch it, and set the
   room with one-press profiles you save from the panel ([Lights](docs/lights.md)).
+- **Buttons for your PC.** Put buttons on the panel that launch an app, open a folder, control what's playing
+  or mute the mic. A small tray app on the PC, the [Companion](companion/README.md), runs them, and it never
+  sends a keystroke.
 - **Taps do things.** Mark a task card done from the panel. Tap the NAS alerts tile for the details. Tap
   the bell for the notification history.
 - **Never blank.** If the server goes away, the last data stays on screen, greyed out with a STALE pill.
@@ -129,7 +133,7 @@ Notifications                  ─┘                    POST .../cards/{id}/don
 | [What's on the screen](docs/screen.md) | Every tile, colour and badge. Notifications, the idle tour, the astronomical clock, the weather. |
 | [layout.json](docs/layout.md) | Your own tabs by hand: the grid, card types and sizes, taps, limits, the `tour` block. |
 | [Cards](docs/cards.md) | Prometheus, JSON and Home Assistant cards, GPU card slots, what a card's small text means. |
-| [Lights](docs/lights.md) | Home Assistant lights from the panel: tap to toggle, hold for brightness and colour, one-press profiles. |
+| [Lights](docs/lights.md) | Home Assistant lights from the panel: tap for brightness and colour, hold to switch, one-press profiles. |
 | [Photos and the background](docs/photos.md) | A photo frame in the idle tour, with your own pictures. A faint texture behind the cards. |
 | [The screen editor](docs/editor.md) | Laying out tabs in the browser: `EDITOR_TOKEN`, saving, the backup file, the demo. |
 | [How do I…](docs/how-to.md) | Planka boards, notifications from other tools, Claude Code hooks, GPU machines, updates, tokens. |

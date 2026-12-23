@@ -1,0 +1,13 @@
+{
+  "server": "http://<server-ip>:8088",
+  "token": "",
+  "wow": {
+    "enabled": false,
+    "token": "<the WOW_TOKEN from aggregator/.env>",
+    "window_title": "World of Warcraft",
+    "auctionator_path": "C:/World of Warcraft/_forever_/WTF/Account/<ACCOUNT>/SavedVariables/Auctionator.lua",
+    "auctionator_db_key": "PvE Horde",
+    "prices_override": "prices_override.json"
+  },
+  "actions": []
+}

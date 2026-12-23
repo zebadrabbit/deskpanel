@@ -468,6 +468,11 @@
         "swatch": "00ff00"
       },
       {
+        "name": "cyan",
+        "needs": 4,
+        "swatch": "00ffff"
+      },
+      {
         "name": "blue",
         "needs": 4,
         "swatch": "0000ff"
@@ -478,6 +483,90 @@
         "swatch": "ff00ff"
       }
     ],
+    "companion": {
+      "actions": [
+        {
+          "id": "play",
+          "name": "Play / pause",
+          "type": "media",
+          "stateful": true,
+          "icon": "play"
+        },
+        {
+          "id": "previous",
+          "name": "Previous track",
+          "type": "media",
+          "stateful": false,
+          "icon": "previous"
+        },
+        {
+          "id": "next",
+          "name": "Next track",
+          "type": "media",
+          "stateful": false,
+          "icon": "next"
+        },
+        {
+          "id": "mic",
+          "name": "Mic",
+          "type": "mic_mute",
+          "stateful": true,
+          "icon": "mute"
+        },
+        {
+          "id": "obs",
+          "name": "OBS",
+          "type": "launch",
+          "stateful": false,
+          "icon": "launch"
+        },
+        {
+          "id": "downloads",
+          "name": "Downloads",
+          "type": "folder",
+          "stateful": false,
+          "icon": "folder"
+        }
+      ],
+      "icons": [
+        "launch",
+        "play",
+        "pause",
+        "next",
+        "previous",
+        "stop",
+        "mute",
+        "volume",
+        "audio",
+        "video",
+        "image",
+        "folder",
+        "file",
+        "home",
+        "settings",
+        "power",
+        "bell",
+        "call",
+        "mail",
+        "refresh",
+        "download",
+        "upload",
+        "save",
+        "edit",
+        "trash",
+        "list",
+        "eye",
+        "keyboard",
+        "ok",
+        "close",
+        "plus",
+        "minus",
+        "warning",
+        "shuffle",
+        "loop"
+      ],
+      "online": true
+    },
     "dots": [
       "tailscale",
       "services",
@@ -899,6 +988,18 @@
         "general": false,
         "sizes": [
           "4x6"
+        ],
+        "src": "none",
+        "tap": false
+      },
+      "button": {
+        "default_tap": "none",
+        "general": false,
+        "sizes": [
+          "1x1",
+          "2x1",
+          "1x2",
+          "2x2"
         ],
         "src": "none",
         "tap": false

@@ -364,7 +364,8 @@ var cardSizes = map[string][]string{
 	"status":     {"1x1", "2x1"},
 	"light":      {"1x1", "1x2", "2x1", "2x2"},
 	"profile":    {"1x1", "2x1"},
-	"wow":        {"4x6"}, // World of Warcraft farming stats, from the bridge (wow.go)
+	"button":     {"1x1", "2x1", "1x2", "2x2"}, // runs a named action on the PC, through the Companion (companion.go)
+	"wow":        {"4x6"},                      // World of Warcraft farming stats, from the bridge (wow.go)
 }
 
 var (
@@ -372,7 +373,7 @@ var (
 	typeSrc     = map[string]string{"gpu": "gpu", "pool": "pool", "dots": "dots"}
 	dotsSrcs    = []string{"tailscale", "services", "both"} // a dots card's src; none is both
 	tapNames    = []string{"notifications", "alert-details", "none"}
-	ownTapTypes = []string{"board", "radar", "light", "profile", "wow"} // cards with their own touch handling: no tap
+	ownTapTypes = []string{"board", "radar", "light", "profile", "wow", "button"} // cards with their own touch handling: no tap
 )
 
 const maxUnitLen = 8
@@ -610,7 +611,7 @@ func parseLayout(data []byte) (Layout, error) {
 					return fail("takes no src")
 				}
 			default:
-				if (c.Type == "light" || c.Type == "profile") && (!urlIDRe.MatchString(c.ID) || strings.Trim(c.ID, ".") == "") { // the panel puts this id in a request path ("." and ".." aren't one)
+				if (c.Type == "light" || c.Type == "profile" || c.Type == "button") && (!urlIDRe.MatchString(c.ID) || strings.Trim(c.ID, ".") == "") { // the panel puts this id in a request path ("." and ".." aren't one)
 					return l, &layoutError{cl(i, j), fmt.Sprintf("id '%s': letters, digits, - _ . only", c.ID)}
 				}
 				switch {
@@ -621,12 +622,19 @@ func parseLayout(data []byte) (Layout, error) {
 					if nLights++; nLights > maxLights { // each is one Home Assistant request every 5 s
 						return fail("at most %d light cards", maxLights)
 					}
+				case c.Type == "button":
+					if _, ok := c.buttonAction(); !ok {
+						return fail(`button takes {"action": "<id>"}: a-z, 0-9, - _ . (at most 40)`)
+					}
+					if ic := c.buttonIcon(); ic != "" && !slices.Contains(buttonIcons, ic) {
+						return fail("icon '%s': one of %s", ic, strings.Join(buttonIcons, ", "))
+					}
 				case len(c.Value) > 0:
 					return fail("takes no value")
 				case c.Type == "profile" && c.Title == "":
 					return fail("profile needs a title")
 				}
-				if (c.Type == "light" || c.Type == "profile") && c.Src != "" {
+				if (c.Type == "light" || c.Type == "profile" || c.Type == "button") && c.Src != "" {
 					return fail("takes no src")
 				}
 				if c.Unit != "" || c.Warn != nil || c.Bad != nil || c.Min != nil || c.Max != nil || c.Below {
@@ -1120,8 +1128,24 @@ func demoGeneralLayouts(def Layout) map[string]Layout {
 		prof("lt-all-off", 1, 4, "2x1", "All off"),
 	}}}}
 
+	// buttons-demo: the PC Companion's buttons (newDemoCompanion's actions) at each size, one with its own icon,
+	// one naming an action the PC doesn't have.
+	btn := func(id string, col, row int, size, title, value string) Card {
+		return Card{ID: id, Type: "button", At: [2]int{col, row}, Size: cardSize(size), Title: title, Value: json.RawMessage(value)}
+	}
+	buttonsDemo := Layout{Tabs: []Tab{{Name: "Deck", Cards: []Card{
+		btn("bt-prev", 1, 1, "1x1", "Previous", `{"action":"previous"}`),
+		btn("bt-play", 2, 1, "2x1", "Play", `{"action":"play"}`),
+		btn("bt-next", 4, 1, "1x1", "Next", `{"action":"next"}`),
+		btn("bt-mic", 1, 2, "2x2", "Mic", `{"action":"mic"}`),
+		btn("bt-obs", 3, 2, "1x2", "OBS", `{"action":"obs","icon":"video"}`),
+		btn("bt-dl", 4, 2, "1x1", "Downloads", `{"action":"downloads"}`),
+		btn("bt-gone", 4, 3, "1x1", "Gone", `{"action":"gone"}`),
+	}}}}
+
 	return map[string]Layout{
-		"lights-demo":   lightsDemo,
+		"lights-demo":  lightsDemo,
+		"buttons-demo": buttonsDemo,
 		"wow-demo": {Tabs: []Tab{
 			{Name: "WoW", Cards: []Card{{ID: "wow", Type: "wow", At: [2]int{1, 1}, Size: "4x6"}}},
 			{Name: "Other", Cards: []Card{{ID: "other", Type: "nas-alerts", At: [2]int{1, 1}, Size: "1x2"}}},
@@ -1159,4 +1183,25 @@ func writeDemoLayouts(dir string) error {
 		}
 	}
 	return nil
+}
+
+// buttonAction is a button card's action id: its value is {"action": "<id>"}, an id from the PC Companion's settings.
+func (c Card) buttonAction() (string, bool) {
+	var v struct {
+		Action string `json:"action"`
+	}
+	if c.Type != "button" || json.Unmarshal(c.Value, &v) != nil || !actionIDRe.MatchString(v.Action) {
+		return "", false
+	}
+	return v.Action, true
+}
+
+// buttonIcon is the icon a button card asks for itself ({"action": ..., "icon": "<name>"}); "" when it leaves
+// the choice to the PC's app.
+func (c Card) buttonIcon() string {
+	var v struct {
+		Icon string `json:"icon"`
+	}
+	json.Unmarshal(c.Value, &v)
+	return v.Icon
 }
